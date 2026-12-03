@@ -401,6 +401,21 @@ registry_process_asset() {
         return 0
     fi
 
+    case "${stem}" in
+        phytiumpi.img)
+            registry_emit_entry "${output_file}" "${stem}" "${version}" \
+                "Bootable disk image for Phytium Pi" \
+                "$(registry_sha256 "${asset_file}")" "aarch64" "${url}" "${released_at}"
+            return 0
+            ;;
+        phytiumpi.rootfs.ext2)
+            registry_emit_entry "${output_file}" "${stem}" "${version}" \
+                "Root filesystem image for Phytium Pi" \
+                "$(registry_sha256 "${asset_file}")" "aarch64" "${url}" "${released_at}"
+            return 0
+            ;;
+    esac
+
     # qemu-<arch>-<os>: separator must be '-' (not '_'), otherwise arches like
     # "x86_64" would be split incorrectly. Fall through on failure so the
     # qemu-<arch> bundle branch below can handle bare arches.

@@ -29,8 +29,10 @@ ZEPHYR_IMAGES_DIR=""
 ZEPHYR_IMAGE_NAME=""
 ZEPHYR_BIN_NAME=""
 ZEPHYR_ELF_NAME=""
+ZEPHYR_MAP_NAME=""
 ZEPHYR_DTB_NAME=""
 ZEPHYR_APP_OVERRIDE="${ZEPHYR_APP_OVERRIDE:-}"
+ZEPHYR_BUILD_SUBDIR_OVERRIDE="${ZEPHYR_BUILD_SUBDIR_OVERRIDE:-}"
 ZEPHYR_ARGS=()
 ZEPHYR_EXTRA_MODULES=()
 
@@ -58,6 +60,7 @@ zephyr_usage() {
     printf '  --cross-compile <prefix>      CROSS_COMPILE prefix\n'
     printf '  --images-dir <dir>            Output image directory override\n'
     printf '  --image-name <name>           Output image base name (default: current command)\n'
+    printf '  --build-subdir <dir>          Build directory relative to BUILD_DIR\n'
     printf '  --app <path>                  Zephyr source-relative or absolute application path\n'
     printf '  --extra-module <path>         Add an external Zephyr module (repeatable)\n'
     printf '\n'
@@ -99,6 +102,10 @@ zephyr_parse_args() {
                 ;;
             --image-name)
                 ZEPHYR_IMAGE_NAME="$2"
+                shift 2
+                ;;
+            --build-subdir)
+                ZEPHYR_BUILD_SUBDIR_OVERRIDE="$2"
                 shift 2
                 ;;
             --app)
@@ -189,6 +196,7 @@ prepare_module_metadata() {
 zephyr_build() {
     local build_dir="${BUILD_DIR}/${ZEPHYR_BUILD_SUBDIR}"
     local source_dir
+    local west_topdir
     if [[ "${ZEPHYR_APP}" == /* ]]; then
         source_dir="${ZEPHYR_APP}"
     else
@@ -205,9 +213,11 @@ zephyr_build() {
     ensure_zephyr_sdk
     ensure_zephyr_python
 
-    if [[ ! -d "${ZEPHYR_SRC_DIR}/.west" ]]; then
+    if ! west_topdir=$(cd "${ZEPHYR_SRC_DIR}" && "${ZEPHYR_PYENV}/bin/west" topdir 2>/dev/null); then
         info "Initializing west workspace in ${ZEPHYR_SRC_DIR}"
         "${ZEPHYR_PYENV}/bin/west" init -l "${ZEPHYR_SRC_DIR}" --mf west.yml
+    else
+        info "Using west workspace at ${west_topdir}"
     fi
 
     if [[ -f "${build_dir}/CMakeCache.txt" ]]; then
@@ -260,6 +270,9 @@ zephyr_build() {
     if [[ -n "${ZEPHYR_ELF_NAME}" ]]; then
         copy_if_exists "${build_dir}/zephyr/zephyr.elf" "${ZEPHYR_IMAGES_DIR}/${ZEPHYR_ELF_NAME}"
     fi
+    if [[ -n "${ZEPHYR_MAP_NAME}" ]]; then
+        copy_if_exists "${build_dir}/zephyr/zephyr.map" "${ZEPHYR_IMAGES_DIR}/${ZEPHYR_MAP_NAME}"
+    fi
     if [[ -n "${ZEPHYR_DTB_NAME}" ]]; then
         if [[ -f "${build_dir}/zephyr/zephyr.dtb" ]]; then
             copy_if_exists "${build_dir}/zephyr/zephyr.dtb" "${ZEPHYR_IMAGES_DIR}/${ZEPHYR_DTB_NAME}"
@@ -308,11 +321,17 @@ configure_platform() {
 
     if [[ -n "${ZEPHYR_APP_OVERRIDE}" ]]; then
         ZEPHYR_APP="${ZEPHYR_APP_OVERRIDE}"
-        ZEPHYR_BUILD_SUBDIR="${ZEPHYR_BUILD_SUBDIR}-$(basename "${ZEPHYR_APP}")"
+        if [[ -z "${ZEPHYR_BUILD_SUBDIR_OVERRIDE}" ]]; then
+            ZEPHYR_BUILD_SUBDIR="${ZEPHYR_BUILD_SUBDIR}-$(basename "${ZEPHYR_APP}")"
+        fi
+    fi
+    if [[ -n "${ZEPHYR_BUILD_SUBDIR_OVERRIDE}" ]]; then
+        ZEPHYR_BUILD_SUBDIR="${ZEPHYR_BUILD_SUBDIR_OVERRIDE}"
     fi
 
     ZEPHYR_BIN_NAME="${ZEPHYR_IMAGE_NAME}"
     ZEPHYR_ELF_NAME="${ZEPHYR_IMAGE_NAME}.elf"
+    ZEPHYR_MAP_NAME="${ZEPHYR_IMAGE_NAME}.map"
     if [[ "${ZEPHYR_PLATFORM}" != "qemu-aarch64" ]]; then
         ZEPHYR_DTB_NAME="${ZEPHYR_IMAGE_NAME}.dtb"
     else
