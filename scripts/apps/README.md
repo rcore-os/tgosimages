@@ -2,19 +2,36 @@
 
 本目录存放“业务应用属于其他仓库、系统构建环境属于 TGOSImages”场景的薄封装脚本。
 
-当前包含三个外部应用入口：
+当前包含六个外部应用入口：
 
 ```text
 scripts/apps/aka-rk3588-zephyr.sh
 scripts/apps/ivc-rk3588.sh
+scripts/apps/ivshmem-board-artifacts.sh
+scripts/apps/ivshmem-linux-module.sh
+scripts/apps/ivshmem-qemu-mix.sh
 scripts/apps/zephyr-triple-guest-functional.sh
 ```
 
-`aka-rk3588-zephyr.sh` 查找 AKA 中的控制应用，然后调用 `scripts/os/zephyr.sh`，使用本仓库管理的 Zephyr
-版本、补丁、交叉工具链和 Orange Pi 5 Plus board 配置生成客户机镜像。
+`aka-rk3588-zephyr.sh` 查找 AKA 中的控制应用和同一份 TGOSKits 源码，然后调用
+`scripts/os/zephyr.sh`，使用本仓库管理的 Zephyr 版本、补丁、交叉工具链和 Orange Pi 5 Plus
+board 配置生成客户机镜像。
 
-`ivc-rk3588.sh` 查找或下载 `ivc-sdk`，构建 Zephyr IVC demo/benchmark 客户机镜像、
-Starry 用户态程序和 StarryOS 客户机镜像，并把板端需要的文件收集到 Orange Pi 发布目录。
+`ivc-rk3588.sh` 使用同一份 TGOSKits 源码构建 Starry 用户态程序、Zephyr IVC
+demo/benchmark 客户机镜像和 StarryOS 客户机镜像，并把板端需要的文件收集到 Orange Pi
+发布目录。
+
+`ivshmem-board-artifacts.sh` 从托管 TGOSKits checkout 构建 Orange Pi 5 Plus BallPick
+功能测试和 IVSHMEM benchmark 所需的 Linux、StarryOS、Zephyr 客户机文件，生成带清单和
+校验和的可手动解包目录。
+
+`ivshmem-linux-module.sh` 从指定的 axvisor-tools checkout 读取固定版本的 IVSHMEM
+PCI/UIO 驱动源码，为指定的匹配 Linux 内核构建独立的 `uio_ivshmem.ko`。它不构建、链接
+或发布 IVC 驱动和 `axvisor.ko`，默认也不联网获取源码。
+
+`ivshmem-qemu-mix.sh` 从托管或显式 TGOSKits checkout 构建 AxVisor QEMU AArch64
+四客机 IVSHMEM 测试所需的三个客户机 bundle，并增补到既有
+`IMAGES/qemu-aarch64/ivshmem-mix/` 发布子树。
 
 `zephyr-triple-guest-functional.sh` 构建 Orange Pi 5 Plus Linux + StarryOS + Zephyr
 三客户机功能测试所用的 Zephyr 客户机镜像（应用源码位于本仓库 `apps/zephyr-triple-guest-functional/`），
@@ -29,16 +46,18 @@ Starry 用户态程序和 StarryOS 客户机镜像，并把板端需要的文件
 
 ### 1.1 仓库关系
 
-`tgosimages`、`aka-rk3588` 和 `ivc-sdk` 是彼此独立的 Git 仓库，不要求使用固定的父目录
+`tgosimages`、`aka-rk3588` 和 `TGOSKits` 是彼此独立的 Git 仓库，不要求使用固定的父目录
 名称或本地 checkout 布局。本文命令默认从命令所属仓库的根目录执行。
 
 ```text
 aka-rk3588/                               # 感知、公共协议和机器人控制应用
-ivc-sdk/                                  # Starry/Linux/Zephyr 共用 AXIVC SDK
+TGOSKits/                                 # Starry/Linux/Zephyr IVC 实现和公共应用
 tgosimages/                               # 系统构建环境和发布产物
 ├── scripts/os/zephyr.sh                  # 通用 Zephyr 构建器
 ├── scripts/apps/aka-rk3588-zephyr.sh     # AKA Zephyr 入口
 ├── scripts/apps/ivc-rk3588.sh            # AXIVC demo/benchmark 入口
+├── scripts/apps/ivshmem-board-artifacts.sh # RK3588 IVSHMEM 板端客户机包
+├── scripts/apps/ivshmem-linux-module.sh  # 独立 IVSHMEM PCI/UIO 内核模块入口
 ├── patches/zephyr/                       # Zephyr 补丁
 ├── build/                                # Zephyr 源码、SDK、构建缓存
 └── IMAGES/                               # 最终镜像
@@ -63,11 +82,11 @@ TGOSImages 负责构建环境：
 - 调用 CMake/Ninja 构建 AKA application；
 - 收集 BIN、ELF 和 DTB。
 
-IVC SDK 负责通信公共实现：
+TGOSKits 负责 IVC 公共实现：
 
-- Starry/Linux 的 `libaxivc`；
-- Zephyr AXIVC module 和 AxVisor HVC platform backend；
-- AXIVC v2 region、ring、slot 和公共 API。
+- Starry/Linux/Zephyr 的 AXIVC 传输、UAPI 和消息处理；
+- `apps/starry/ivshmem` 用户态应用源码；
+- `apps/zephyr/ivshmem` Zephyr module 和 demo/benchmark samples。
 
 TGOSKits/AxVisor 负责板端系统集成：
 
@@ -97,6 +116,7 @@ README_CN.md
 scripts/os/zephyr.sh
 scripts/apps/README.md
 scripts/apps/aka-rk3588-zephyr.sh
+scripts/apps/ivshmem-linux-module.sh
 ```
 
 机器人控制应用、公共协议及其测试属于 AKA，不应复制进 TGOSImages。
@@ -133,16 +153,19 @@ build/objects/zephyr/orangepi-5-plus-orangepi_robot_control
 
 `aka-rk3588-zephyr.sh` 只负责：
 
-1. 查找或下载 AKA；
-2. 检查 `zephyr/orangepi_robot_control/CMakeLists.txt`；
-3. 打印实际使用的路径、commit 和工作区状态；
-4. 把应用绝对路径交给通用 Zephyr 构建器。
+1. 查找或下载 AKA，并选择完成 TGOSKits 迁移的控制应用 ref；
+2. 按 `ivc-rk3588.sh` 相同的路径语义解析 TGOSKits；
+3. 检查 `zephyr/orangepi_robot_control/CMakeLists.txt`、该应用的
+   `CONFIG_TGOS_IVC=y` 和 `apps/zephyr/ivshmem/zephyr/module.yml`；
+4. 打印实际使用的路径、ref/commit 和工作区状态；
+5. 把应用绝对路径和 TGOSKits module 一起交给通用 Zephyr 构建器。
 
 最终调用关系：
 
 ```text
 scripts/apps/aka-rk3588-zephyr.sh
     ↓ --app <AKA绝对路径>/zephyr/orangepi_robot_control
+    ↓ --extra-module <TGOSKits绝对路径>/apps/zephyr/ivshmem
 scripts/os/zephyr.sh orangepi-5-plus
     ↓
 CMake + Ninja
@@ -178,17 +201,32 @@ Twister 生成的 CMake cache、对象文件、ELF、XML/JSON 和日志都不应
 3. `tgosimages` 同级的 `aka-rk3588` checkout；
 4. 以上均不存在时，在 `tgosimages` 同级创建 `aka-rk3588` checkout。
 
-`ivc-sdk` 使用同样的查找规则，默认使用 `tgosimages` 同级的 `ivc-sdk` checkout。不存在时 clone
-`https://github.com/rcore-os/ivc-sdk.git` 的当前默认分支；已有 checkout 不会被自动
-pull、切换、reset 或清理。
+新 clone 默认使用 AKA 的公开 `dual` ref，但 `dual` 的历史提交可能只包含旧 AXIVC
+应用，尚不包含本地的 TGOSKits 端口。AKA 上游默认 `master` 甚至没有
+`zephyr/orangepi_robot_control`；因此未修改的远端 `master` 或旧 `dual` checkout 都不能
+写成“已迁移”。只有在所选 ref 已发布应用目录且 `prj.conf` 启用 `CONFIG_TGOS_IVC=y`
+后，才能用于本构建入口；否则应通过 `--aka-ref` 或 `AKA_RK3588_REF` 指向已发布的迁移 ref。
+
+TGOSKits 与 `ivc-rk3588.sh` 使用相同的 `--tgoskits-*` 参数和 `TGOSKITS_*` 环境变量。
+`--tgoskits-src-dir`（或 `TGOSKITS_SRC_DIR`）直接使用显式 checkout，不 fetch、reset、
+checkout 或 patch；未指定时在 `build/tgoskits-starry-ivc` 管理默认 `dev` checkout。
+Zephyr 入口把 `${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem` 作为 `--extra-module`，不再解析或
+下载独立的 `ivc-sdk`。
 
 输出会包含：
 
 ```text
 TGOSIMAGES_DIR=<tgosimages-checkout>
+AKA_RK3588_SOURCE_MODE=local|managed
 AKA_RK3588_DIR=<aka-rk3588-checkout>
+AKA_RK3588_REF=<actual-branch-or-commit>
 AKA_RK3588_COMMIT=<commit>
 AKA_RK3588_WORKTREE=clean|dirty
+TGOSKITS_SOURCE_MODE=local|managed
+TGOSKITS_SRC_DIR=<tgoskits-checkout>
+TGOSKITS_MODULE_DIR=<tgoskits-checkout>/apps/zephyr/ivshmem
+TGOSKITS_COMMIT=<commit>
+TGOSKITS_WORKTREE=clean|dirty
 ```
 
 应先检查这些信息，确认没有选错同名仓库或遗漏未提交源码。
@@ -200,12 +238,12 @@ AKA_RK3588_WORKTREE=clean|dirty
   --aka-dir <aka-rk3588-checkout>
 ```
 
-同时指定 SDK：
+同时指定 TGOSKits checkout：
 
 ```bash
 ./scripts/apps/aka-rk3588-zephyr.sh \
   --aka-dir <aka-rk3588-checkout> \
-  --ivc-sdk-dir <ivc-sdk-checkout>
+  --tgoskits-src-dir <tgoskits-checkout>
 ```
 
 或者：
@@ -224,14 +262,15 @@ AKA 不存在时可以覆盖 clone 地址：
   --aka-repo-url https://example.com/aka-rk3588.git
 ```
 
-只对本次新 clone 指定 branch、tag 或 commit：
+新 clone 默认检出公开的 `dual` ref；但只有该 ref 已包含 TGOSKits 端口时才能构建。
+需要改为已发布的迁移 branch、tag 或 commit 时可显式覆盖：
 
 ```bash
 ./scripts/apps/aka-rk3588-zephyr.sh \
-  --aka-ref <ref>
+  --aka-ref <migrated-ref>
 ```
 
-已有 AKA 工作树不会被自动执行：
+已有 AKA 工作树按原样使用，不会被自动执行：
 
 - pull；
 - checkout 或切换分支；
@@ -240,7 +279,8 @@ AKA 不存在时可以覆盖 clone 地址：
 - 覆盖本地修改。
 
 若目录已经存在，`--aka-ref` 会被忽略并打印提示。需要更新时，应由使用者进入 AKA 仓库
-显式处理版本和本地修改。
+显式处理版本和本地修改。若已有 checkout 报错找不到控制应用，应显式切换到包含
+`zephyr/orangepi_robot_control` 的迁移 ref，而不是假定默认分支已经迁移。
 
 ### 3.4 从 AKA 侧构建
 
@@ -308,21 +348,30 @@ Orange Pi 5 Plus 上的 Zephyr-Starry IVC 测例使用：
 
 默认行为：
 
-- `ivc-sdk` 优先使用 `tgosimages` 同级的同名 checkout；不存在时 clone
-  `https://github.com/rcore-os/ivc-sdk.git`。
-- StarryOS 使用远端 `https://github.com/rcore-os/tgoskits.git` 的 `dev` 分支，不使用同级本地
-  `tgoskits`。
+- 默认在 `build/tgoskits-starry-ivc` 管理一份 TGOSKits checkout，ref 默认为 `dev`；
+  用户态、Zephyr 和 StarryOS 都从这同一份 resolved commit 构建。
+- `--tgoskits-src-dir` 可指定本地 TGOSKits checkout；脚本只读取该 checkout，不执行
+  fetch、reset、checkout 或 patch，支持 linked worktree，允许构建 dirty 工作树并记录其状态。
+- `--tgoskits-ref` 与显式本地 checkout 同时使用时，本地 `HEAD` 必须与 ref 一致。
 - StarryOS 日志级别默认为 `Error`。
-- Zephyr demo application 为 `ivc-sdk/samples/zephyr-starry`。
-- Zephyr benchmark application 为 `ivc-sdk/samples/zephyr-starry-benchmark`。
-- Starry 用户态程序由 `ivc-sdk` 的 Makefile 构建。
+- Zephyr module root 为 `apps/zephyr/ivshmem`，demo/benchmark application 分别为
+  `samples/ivc-demo` 和 `samples/ivc-starry-benchmark`；兼容旧的
+  `samples/demo`、`samples/benchmark` 名称。
+- Starry 用户态程序由 `apps/starry/ivshmem/Makefile` 构建，`CC` 固定传入所选 musl
+  AArch64 交叉编译器，产物写入 `BUILD_DIR`。
+- benchmark 迭代次数默认与 TGOSKits 应用一致为 `100`，并向 Starry 与 Zephyr 构建传入
+  同一个 `AXIVC_BENCH_ITERATIONS`。
+- 两个 Zephyr sample 使用独立 build subdirectory，并分别收集同一次构建的 BIN、ELF、
+  DTB 和 MAP。
+- StarryOS 使用 `apps/starry/ivshmem/board-orangepi-5-plus.toml`，该配置必须启用
+  `starry-kernel/axivc-ivshmem`。脚本不修改 TGOSKits 的全局默认 Starry 配置。
 
 常用覆盖参数：
 
 ```bash
 ./build.sh platform orangepi-5-plus ivc \
-  --ivc-sdk-dir <ivc-sdk-checkout> \
-  --tgoskits-ref dev \
+  --tgoskits-src-dir <tgoskits-checkout> \
+  --tgoskits-ref <commit-or-ref> \
   --starry-log Error
 ```
 
@@ -331,14 +380,20 @@ Orange Pi 5 Plus 上的 Zephyr-Starry IVC 测例使用：
 ```text
 IMAGES/orangepi/ivc/guest/starry/orangepi-5-plus
 IMAGES/orangepi/ivc/guest/zephyr/zephyr-ivc-demo.bin
+IMAGES/orangepi/ivc/guest/zephyr/zephyr-ivc-demo.{elf,dtb,map}
 IMAGES/orangepi/ivc/guest/zephyr/zephyr-ivc-benchmark.bin
+IMAGES/orangepi/ivc/guest/zephyr/zephyr-ivc-benchmark.{elf,dtb,map}
 IMAGES/orangepi/ivc/usr/bin/ivc-demo
 IMAGES/orangepi/ivc/usr/bin/ivc-starry-bench
-IMAGES/orangepi/ivc/usr/lib/libaxivc.so
+IMAGES/orangepi/ivc/artifact-manifest.toml
+IMAGES/orangepi/ivc/SHA256SUMS
 ```
 
-其中 `zephyr-ivc-*` 是板端使用的 Zephyr IVC 镜像文件名。Zephyr 的 ELF/DTB 等调试产物
-保留在 `build/ivc-rk3588/zephyr`，不会进入发布 payload。
+其中 `zephyr-ivc-*` BIN 是板端使用的 Zephyr IVC 镜像文件名，保持原有 release basename。
+同名 ELF/DTB/MAP 用于校验同一次构建和入口信息。`artifact-manifest.toml` 记录每个产物的
+SHA-256、TGOSKits/tgosimages provenance、benchmark 迭代次数，以及 Zephyr ELF entry/load
+地址。Starry release manifest 会记录 TGOSKits ref、resolved commit、dirty 状态和 build
+config。新应用静态链接，不再生成 `usr/lib/libaxivc.so` 或空 `usr/lib` 目录。
 
 构建完成后可以生成发布包：
 
@@ -384,6 +439,265 @@ IMAGES/orangepi/zephyr/zephyr-triple-guest-functional.dtb
 保持 `zephyr:~$ `，用于板卡检查的 `kernel version`、`kernel thread list`、`device list`
 命令。`apps/zephyr-triple-guest-functional/boards/orangepi_5_plus_rk3588.overlay` 把
 `sram0` 钉到 Zephyr 虚拟机配置实际映射的 128 MiB 窗口，`&gic` 保持板卡固件地址不变。
+
+### 3.8 构建 Linux 客户机 IVSHMEM 内核模块（NC legacy / Write-Back）
+
+该入口支持两个互斥的显式源码模式：保留的 NC legacy 模式构建
+`uio_ivshmem.ko`，Write-Back 模式构建 `ivshmem.ko`。两种模式都只读取用户指定
+的本地 checkout，不 clone、fetch、reset、checkout 或 patch 源码，也不查找 SDK、使用
+网络或探测本机默认内核。`--kernel-build-dir` 必须指向目标 Linux 客户机实际使用内核对应
+的已配置构建树或安装头文件；`--output-dir` 只接收本次构建的一个本地模块。
+
+#### 3.8.1 NC legacy：固定 axvisor-tools UIO 模块
+
+`--driver-src-dir`（或 `AXVISOR_TOOLS_SRC_DIR`）继续使用原有固定来源和行为：
+
+```text
+repository: https://github.com/arceos-hypervisor/axvisor-tools.git
+commit:     f8233ca9fb5bc915d7d19976073d651b1d792bee
+source:     uio_ivshmem/uio_ivshmem.c
+header:     uio_ivshmem/axvisor_ivshmem.h
+```
+
+需要按 pin 获取源码时，先由使用者显式准备 checkout：
+
+```bash
+git clone https://github.com/arceos-hypervisor/axvisor-tools.git \
+  <axvisor-tools-checkout>
+git -C <axvisor-tools-checkout> fetch --depth=1 origin \
+  f8233ca9fb5bc915d7d19976073d651b1d792bee
+git -C <axvisor-tools-checkout> checkout --detach FETCH_HEAD
+git -C <axvisor-tools-checkout> rev-parse HEAD
+```
+
+最后一条命令必须输出完整 pin。构建入口会校验两份源文件的 SHA-256；若 Git HEAD 可读，
+也要求它等于该 pin。交叉构建示例：
+
+```bash
+ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+./scripts/apps/ivshmem-linux-module.sh \
+  --driver-src-dir <axvisor-tools-checkout> \
+  --kernel-build-dir /path/to/matching-linux-build \
+  --output-dir <nc-module-output-directory>
+```
+
+脚本在隔离的 `mktemp` 目录中复制上述两份源码，生成只调用
+`axvisor_ivshmem_register()`/`axvisor_ivshmem_unregister()` 的极薄
+`module_init`/`module_exit` 包装和 Kbuild，并且只原子发布 `uio_ivshmem.ko`。目标 kernel
+应启用：
+
+```text
+CONFIG_MODULES=y
+CONFIG_PCI=y
+CONFIG_PCI_MSI=y
+CONFIG_UIO=y           # y 或 m 均可
+```
+
+`CONFIG_UIO=m` 时目标镜像还必须携带与该内核匹配的 `uio.ko`。AArch64 GICv3 ITS 中断路径
+还需 `CONFIG_ARM_GIC_V3_ITS=y`。部署到客户机后先确认没有旧 `axvisor.ko` 同时占用
+IVSHMEM PCI ID `1af4:1110`，再按模块依赖加载 `uio` 和 `uio_ivshmem`：
+
+```bash
+modinfo /path/on/target/uio_ivshmem.ko
+modprobe uio
+modprobe uio_ivshmem
+# 或：insmod /path/on/target/uio.ko
+#     insmod /path/on/target/uio_ivshmem.ko
+lspci -nn -d 1af4:1110
+```
+
+#### 3.8.2 Write-Back：TGOSKits AArch64 BAR2 模块
+
+Write-Back 模式必须通过 `--tgoskits-src-dir` 显式给出本地 TGOSKits checkout。脚本只读取
+并复制以下两个 reviewed 文件，不搜索同级或默认 checkout：
+
+```text
+apps/linux/ivshmem/bar2-wb/ivshmem.c
+apps/linux/ivshmem/bar2-wb/Kbuild
+```
+
+两种模式共用 `--kernel-build-dir`、`--output-dir`、`ARCH`/`CROSS_COMPILE` 和隔离
+Kbuild 流程。Write-Back 在未设置 `ARCH` 时强制传入 `arm64`；显式传入其它架构会在构建
+前被拒绝，因为模块源码只支持 arm64：
+
+```bash
+CROSS_COMPILE=aarch64-linux-gnu- \
+./scripts/apps/ivshmem-linux-module.sh \
+  --tgoskits-src-dir <tgoskits-checkout> \
+  --kernel-build-dir /path/to/matching-linux-build \
+  --output-dir <ivshmem-module-output-directory>
+```
+
+可显式写 `ARCH=arm64` 或 `--arch arm64`，但非 `arm64` 值无效。脚本把上述 C 文件和
+Kbuild 复制到临时目录，复用现有 hash、Kbuild 和原子发布步骤，只生成
+`<ivshmem-module-output-directory>/ivshmem.ko`；不会改动 checkout，也不会生成或发布
+`uio_ivshmem.ko`、`ivc.ko` 或 `axvisor.ko`。TGOSKits checkout 若可读，脚本会记录其
+Git HEAD；实际来源以打印出的 C/Kbuild SHA-256 为准。
+
+镜像构建器必须把用目标内核 `KDIR` 构建出的 `ivshmem.ko` 安装进 Linux 客户机的
+模块树，并保证它在任何进程调用 `ivc_open_peer` 前完成加载。仅有 `.ko` 文件还不够；应在
+客户机 rootfs 中执行与目标 release 匹配的 `depmod`，并通过
+`/etc/modules-load.d/ivshmem.conf` 自动加载，或在启动 IVC 服务前显式 `insmod`：
+
+```bash
+# 以下路径和 release 必须对应目标 Linux 客户机，由镜像构建器安排
+install -D -m 0644 <ivshmem-module-output-directory>/ivshmem.ko \
+  /lib/modules/<guest-kernel-release>/extra/ivshmem.ko
+depmod -a <guest-kernel-release>
+printf '%s\n' ivshmem > \
+  /etc/modules-load.d/ivshmem.conf
+
+# 或不依赖 modules-load，在 ivc_open_peer 所在程序启动前手工加载
+insmod /lib/modules/<guest-kernel-release>/extra/ivshmem.ko
+```
+
+模块会匹配 Write-Back revision 的 `1af4:1110` PCI 设备并创建
+`/dev/tgos-ivshmem-<pci>` 节点。`ivc_open_peer` 所在服务必须在模块 probe 成功后启动；
+使用 `modules-load` 时还需确保服务启动顺序晚于系统模块加载。模块的 vermagic 和符号版本
+必须与目标客户机内核匹配，使用不匹配的 `.ko` 不应部署。
+
+以上只是镜像构建器的集成约定；本脚本不写镜像、不安装模块、不运行 `depmod`/`insmod`，也
+不修改客户机启动配置。
+
+### 3.9 构建 RK3588 IVSHMEM 板端客户机包
+
+`ivshmem-board-artifacts.sh` 在 tgosimages 中完成 BallPick functional 和 IVSHMEM
+benchmark 两组客户机输入的构建、清理、校验和打包。TGOSKits 只通过
+`--tgoskits-repo-url` 与 `--tgoskits-ref` 在 `build/ivshmem-rk3588/tgoskits` 管理源码，
+不要求同级的本地 TGOSKits 项目。Linux `KDIR`、BusyBox 和交叉工具链必须来自目标镜像的
+同一构建环境：
+
+```bash
+./scripts/apps/ivshmem-board-artifacts.sh \
+  --tgoskits-repo-url https://github.com/rcore-os/tgoskits.git \
+  --tgoskits-ref <ref> \
+  --linux-kdir /path/to/matching-linux-kdir \
+  --busybox /path/to/aarch64-busybox \
+  --linux-cross-compile aarch64-linux-gnu- \
+  --musl-cc /path/to/aarch64-linux-musl-gcc \
+  --musl-ar /path/to/aarch64-linux-musl-ar
+```
+
+若 BusyBox 是动态链接的可执行文件，还需要
+`--musl-loader /path/to/ld-musl-aarch64.so.1`。Linux `Image` 直接取
+`<linux-kdir>/arch/arm64/boot/Image`，不需要也不接受独立镜像路径。需要复用已构建
+StarryOS 镜像时，
+`--starry-image` 必须同时提供 `--starry-source-commit`，且 commit 等于本次托管 checkout
+的 commit；默认仍由 `scripts/os/starry.sh` 从该 checkout 构建。可用 `--output-dir`
+改变 manifest tree，或用 `--archive` 改变默认的同级 `.tar.gz` 路径。
+
+默认输出树为 `IMAGES/orangepi/ivshmem-rk3588/`，同级
+`IMAGES/orangepi/ivshmem-rk3588.tar.gz` 是可直接复制并手动解包的发布包。解包后先进入
+`ivshmem-rk3588/` 并对 `SHA256SUMS` 执行 `sha256sum -c SHA256SUMS`。包内可部署路径：
+
+```text
+guest/ivshmem/ballpick/linux/{Image,initramfs.cpio.gz}
+guest/ivshmem/ballpick/starry/{orangepi-5-plus,initramfs.cpio.gz}
+guest/ivshmem/ballpick/zephyr/{zephyr.bin,zephyr.dtb}
+guest/ivshmem/benchmark/starry/{orangepi-5-plus,initramfs.cpio.gz}
+guest/ivshmem/benchmark/zephyr/{zephyr.bin,zephyr.dtb}
+```
+
+BallPick functional 源码从 TGOSKits 的
+`apps/axvisor/normal/board-ballpick-robot/ivshmem/functional` 读取，Linux 与 StarryOS
+initramfs 都把 helper 安装为 `/usr/bin/ballpick-ivshmem-job`。benchmark 的 Starry
+initramfs 仍使用构建侧的 `ivc-starry-bench` 输入，但安装为
+`/usr/bin/ivshmem-starry-bench`，与保留的旧 IVC 方案区分。
+
+包只包含客户机启动输入，不含 AxVisor VM 配置或 FIT。手动部署时，将所选用例的 Linux
+`Image`/initramfs、StarryOS kernel/initramfs、Zephyr BIN/runtime DTB 分别复制到板端镜像
+流程现有的对应输入位置；BallPick Linux initramfs 已包含与同一 KDIR 构建的 write-back
+`ivshmem.ko`，两个用例复用同一个 StarryOS kernel。不要把这些文件暂存回 TGOSKits 源码树。
+
+`manifest.toml` 记录 Linux release、固定的 100 次 benchmark 迭代、TGOSKits
+ref/commit、tgosimages commit 和每个产物的 SHA-256，不写构建机绝对路径。两个 Zephyr BIN
+都会检查 ARM64 `B` 首指令、偏移 `0x38` 的 `ARMd` magic，以及 ELF 首个 `LOAD` 段位于
+`0x40000000`；每个用例的 runtime DTB 会删除编译期 PCI host、虚拟 PL011 和对应
+`zephyr,*` chosen 属性。脚本不会向 TGOSKits 工作树写入 VM 配置、cargo target、客户机
+root 或最终产物。
+
+### 3.10 构建 QEMU AArch64 IVSHMEM mixed-guest 镜像
+
+`ivshmem-qemu-mix.sh` 把 TGOSKits 已通过四客机 QEMU 验证的
+`test-suit/axvisor/qemu/aarch64/ivshmem-mix` 源码准备逻辑迁入 tgosimages。它不生成
+AxVisor VM 配置；这些配置由 TGOSKits 固化，并从标准 registry 名称
+`qemu-aarch64` 的 `ivshmem-mix` 子树获取本脚本生成的六个 guest payload。
+
+先使用平台已有构建命令准备基础 `qemu-aarch64` 镜像树。该命令产出的
+`IMAGES/qemu-aarch64/{linux,zephyr,arceos,freertos}` 均保留，本入口只增补
+`IMAGES/qemu-aarch64/ivshmem-mix/`：
+
+```bash
+./build.sh platform qemu-aarch64 all
+```
+
+生产构建默认使用构建目录中的托管 TGOSKits checkout。
+可选的 `--tgoskits-ref` 选择要发布的 branch、tag 或 commit；本地联调可用 `--tgoskits-src`
+直接读取已有 checkout，脚本不会 fetch、reset、checkout 或 patch 它。宿主输入沿用
+AxVisor 原有 producer 环境变量。Linux `KDIR`、`Image`、release 和模块工具链必须来自
+同一构建；Zephyr 输入应使用官方
+`30bef2a126198f73ecc1f8a90590579e03379b18` 与 SDK 1.0.1 对应的工具链：
+
+```bash
+AXBUILD_TARGET_DIR=<cargo-target-dir> \
+AXVISOR_IVC_LINUX_KDIR=<prepared-linux-kdir> \
+AXVISOR_IVC_LINUX_IMAGE=<matching-arm64-Image> \
+AXVISOR_IVC_LINUX_RELEASE=<kernel.release> \
+AXVISOR_IVC_LINUX_CROSS_COMPILE=<aarch64-linux-gnu-prefix> \
+AXVISOR_IVC_BUSYBOX=<aarch64-busybox> \
+AXVISOR_IVC_MUSL_CC=<aarch64-linux-musl-gcc> \
+AXVISOR_IVC_MUSL_AR=<aarch64-linux-musl-ar> \
+ZEPHYR_BASE=<zephyr-west-workspace>/zephyr \
+AXVISOR_IVC_ZEPHYR_CROSS_COMPILE=<zephyr-sdk>/bin/aarch64-zephyr-elf- \
+./scripts/apps/ivshmem-qemu-mix.sh \
+  --tgoskits-ref <ref>
+```
+
+BusyBox 为动态链接时再设置 `AXVISOR_IVC_MUSL_LOADER=<ld-musl-aarch64.so.1>`。
+脚本会核对 `AXVISOR_IVC_LINUX_IMAGE` 与 KDIR 中
+`arch/arm64/boot/Image` 完全一致，并检查 KDIR 的 release 与既有 profile 所需配置。
+`ZEPHYR_BASE` 还必须是 clean Git worktree，且 HEAD 严格等于上述 Zephyr pin。
+Linux initramfs 包含由同一 KDIR 构建的 write-back `ivshmem.ko`、静态 C workload 和
+BusyBox；Starry initramfs 包含公共协议 workload；Zephyr runtime DTB 保留原 PCI 节点删除、
+`zephyr,*` chosen 属性清理和 PL011 `stdout-path` 处理。
+
+Zephyr consumer 合约为 `load=0x40000000`、`entry=0x4000c4ac`。脚本读取实际 ELF
+entry 和首个 `LOAD` 地址，任一不符即失败，不在生产方放宽。暂存树固定包含：
+
+```text
+IMAGES/qemu-aarch64/ivshmem-mix/linux/Image
+IMAGES/qemu-aarch64/ivshmem-mix/linux/initramfs.cpio.gz
+IMAGES/qemu-aarch64/ivshmem-mix/starry/starryos.bin
+IMAGES/qemu-aarch64/ivshmem-mix/starry/initramfs.cpio.gz
+IMAGES/qemu-aarch64/ivshmem-mix/zephyr/zephyr.bin
+IMAGES/qemu-aarch64/ivshmem-mix/zephyr/zephyr-runtime.dtb
+```
+
+默认发布只替换该应用拥有的 `ivshmem-mix` 子树，不修改同级 `linux`、`zephyr`、`arceos`
+或 `freertos`。若目标目录已存在，脚本只在其中不含文件，或其内容完整匹配上一版本应用
+子树布局时才替换。`--output-dir` 仍可指向自定义的 `ivshmem-mix` 子目录，用于 staging
+或测试。
+
+`metadata.toml` 不含构建机绝对路径，记录父镜像 `qemu-aarch64`、suite
+`ivshmem-mix`、TGOSKits commit、Linux release、Zephyr commit、entry 和 load。使用现有
+打包与 registry 脚本生成发布归档及条目：
+
+```bash
+./build.sh release pack
+# 或：scripts/tools/pack.sh --in_dir IMAGES --out_dir release
+scripts/tools/github.sh \
+  --registry \
+  --repo rcore-os/tgosimages \
+  --tag <release-tag>
+```
+
+`pack.sh` 按 `IMAGES/` 的顶层目录分组，本平台只生成
+`release/qemu-aarch64.tar.xz`；归档根包含平台原有的 `linux`、`zephyr`、`arceos`、
+`freertos` 和新增的 `ivshmem-mix` 子树。`github.sh` 的既有规则把归档识别为
+`qemu-aarch64` ImageEntry，`arch = "aarch64"`，`sha256` 为归档哈希，`url` 指向相同 tag
+的 GitHub Release 资产。新版本的默认 registry 因此更新同名 `qemu-aarch64` 条目。上传仍由
+既有发布流程显式执行；本入口不发布、不修改远程 registry，也不在 TGOSKits CI 中添加准备
+脚本。
 
 ---
 
@@ -536,6 +850,11 @@ ERROR: Zephyr robot application not found
 zephyr/orangepi_robot_control/CMakeLists.txt
 ```
 
+若使用的是 AKA 默认 `master` 或未包含 TGOSKits 端口的旧 `dual`，请改为其他已迁移 ref。
+脚本不会 reset 或切换已有 checkout。迁移后的应用 `prj.conf` 必须启用
+`CONFIG_TGOS_IVC=y`。另需确认 `--tgoskits-src-dir` 指向包含
+`apps/zephyr/ivshmem/zephyr/module.yml` 的 TGOSKits checkout。
+
 ### 7.2 找不到 TGOSImages 专用入口
 
 从 AKA 侧执行时如果提示：
@@ -549,8 +868,9 @@ TGOSImages entry script is missing or not executable
 
 ### 7.3 AKA 版本不是预期
 
-脚本不会更新已有仓库。检查输出中的 `AKA_RK3588_COMMIT` 和 `AKA_RK3588_WORKTREE`，然后
-由使用者在 AKA 中显式 fetch/rebase/checkout。
+脚本不会更新已有仓库。检查输出中的 `AKA_RK3588_REF`、`AKA_RK3588_COMMIT`、
+`AKA_RK3588_WORKTREE`、`TGOSKITS_COMMIT` 和 `TGOSKITS_WORKTREE`，然后由使用者在对应
+仓库中显式 fetch/rebase/checkout。
 
 ### 7.4 首次构建下载失败
 
@@ -581,6 +901,8 @@ README_CN.md
 scripts/os/zephyr.sh
 scripts/apps/README.md
 scripts/apps/aka-rk3588-zephyr.sh
+scripts/apps/ivshmem-board-artifacts.sh
+scripts/apps/ivshmem-linux-module.sh
 ```
 
 不应提交：
