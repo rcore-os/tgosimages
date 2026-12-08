@@ -58,10 +58,10 @@ released_at = "2026-12-03T03:30:57Z"
 name = "orangepi"
 version = "0.0.17"
 description = "Guest image bundle for Orange Pi development board"
-sha256 = "1a9547f0f27edc7cb5fa1183488b154af1963c4a0ab73771224a0ccdd25a69b0"
+sha256 = "7d461dc2cd9dcced29c90476282fa4094868bc39f0f862b5bfc240fb6a6c2f0f"
 arch = "aarch64"
 url = "https://github.com/rcore-os/tgosimages/releases/download/v0.0.17/orangepi.tar.xz"
-released_at = "2026-12-04T23:57:10Z"
+released_at = "2026-12-08T14:10:16Z"
 
 [[images]]
 name = "phytiumpi.img"
