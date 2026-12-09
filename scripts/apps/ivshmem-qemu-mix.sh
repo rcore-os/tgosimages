@@ -588,7 +588,7 @@ build_linux() {
     install -m 0755 "${WORK_DIR}/linux/ivshmem-pairwise-linux" \
         "${linux_stage}/bin/ivshmem-pairwise-linux"
     install -m 0755 "${CASE_DIR}/linux-init.sh" "${linux_stage}/init"
-    printf '%s\n' "${LINUX_RELEASE}" >"${linux_stage}/etc/ivc-linux-release"
+    printf '%s\n' "${LINUX_RELEASE}" >"${linux_stage}/etc/ivshmem-linux-release"
 
     (
         cd "${TGOSKITS_SRC_DIR}"
