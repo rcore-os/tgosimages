@@ -21,9 +21,9 @@ board 配置生成客户机镜像。
 demo/benchmark 客户机镜像和 StarryOS 客户机镜像，并把板端需要的文件收集到 Orange Pi
 发布目录。
 
-`ivshmem-board-artifacts.sh` 从托管 TGOSKits checkout 构建 Orange Pi 5 Plus BallPick
-功能测试和 IVSHMEM benchmark 所需的 Linux、StarryOS、Zephyr 客户机文件，生成带清单和
-校验和的可手动解包目录。
+`ivshmem-board-artifacts.sh` 从托管或显式 TGOSKits checkout 构建 Orange Pi 5 Plus
+BallPick 功能测试和 Linux/Zephyr IVSHMEM benchmark 客户机文件，也可只构建 benchmark
+两端，生成带清单和校验和的可手动解包目录。
 
 `ivshmem-linux-module.sh` 从指定的 axvisor-tools checkout 读取固定版本的 IVSHMEM
 PCI/UIO 驱动源码，为指定的匹配 Linux 内核构建独立的 `uio_ivshmem.ko`。它不构建、链接
@@ -561,16 +561,26 @@ insmod /lib/modules/<guest-kernel-release>/extra/ivshmem.ko
 
 ### 3.9 构建 RK3588 IVSHMEM 板端客户机包
 
-`ivshmem-board-artifacts.sh` 在 tgosimages 中完成 BallPick functional 和 IVSHMEM
-benchmark 两组客户机输入的构建、清理、校验和打包。TGOSKits 只通过
-`--tgoskits-repo-url` 与 `--tgoskits-ref` 在 `build/ivshmem-rk3588/tgoskits` 管理源码，
-不要求同级的本地 TGOSKits 项目。Linux `KDIR`、BusyBox 和交叉工具链必须来自目标镜像的
-同一构建环境：
+`ivshmem-board-artifacts.sh` 默认仍完成 BallPick functional 和 IVSHMEM benchmark
+两组客户机输入的构建、清理、校验和打包。benchmark 使用当前 TGOSKits
+`benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/README.md` 规定的
+Linux 发起端与 Zephyr 回显端，正式产物固定使用 prepared 载荷、CMake `prepared.conf`
+和 100 轮迭代，不再读取或打包旧的 Starry benchmark。
+
+未指定 `--tgoskits-src` 时，脚本保持托管模式：使用
+`--tgoskits-repo-url` 与 `--tgoskits-ref` 在
+`build/ivshmem-rk3588/tgoskits` 管理源码，并要求 checkout 干净。需要包含尚未提交的
+TGOSKits benchmark 源时，传入显式 checkout；该模式与
+`ivshmem-qemu-mix.sh --tgoskits-src` 一致，不 fetch、reset、checkout 或 patch，
+允许 dirty 工作树，但会记录初始状态并阻止构建过程继续改动该 checkout。Linux `KDIR`、
+BusyBox 和交叉工具链必须来自目标镜像的同一构建环境。
+
+只构建 Linux/Zephyr benchmark 这一对镜像、不构建 StarryOS 或 BallPick 时使用：
 
 ```bash
 ./scripts/apps/ivshmem-board-artifacts.sh \
-  --tgoskits-repo-url https://github.com/rcore-os/tgoskits.git \
-  --tgoskits-ref <ref> \
+  --benchmark-only \
+  --tgoskits-src /path/to/tgoskits-checkout \
   --linux-kdir /path/to/matching-linux-kdir \
   --busybox /path/to/aarch64-busybox \
   --linux-cross-compile aarch64-linux-gnu- \
@@ -578,43 +588,68 @@ benchmark 两组客户机输入的构建、清理、校验和打包。TGOSKits �
   --musl-ar /path/to/aarch64-linux-musl-ar
 ```
 
+显式 checkout 若同时给出 `--tgoskits-ref`，其 HEAD 必须与该 ref 指向的 commit 相同。
+benchmark-only 不需要 `clang`、`rust-lld` 或 StarryOS 输入；若要同时打包默认两组，
+去掉 `--benchmark-only`，并仍可使用同一个 `--tgoskits-src`。
+
 若 BusyBox 是动态链接的可执行文件，还需要
 `--musl-loader /path/to/ld-musl-aarch64.so.1`。Linux `Image` 直接取
 `<linux-kdir>/arch/arm64/boot/Image`，不需要也不接受独立镜像路径。需要复用已构建
 StarryOS 镜像时，
-`--starry-image` 必须同时提供 `--starry-source-commit`，且 commit 等于本次托管 checkout
-的 commit；默认仍由 `scripts/os/starry.sh` 从该 checkout 构建。可用 `--output-dir`
-改变 manifest tree，或用 `--archive` 改变默认的同级 `.tar.gz` 路径。
+`--starry-image` 必须同时提供 `--starry-source-commit`，且 commit 等于本次 TGOSKits
+checkout 的 commit；默认仍由 `scripts/os/starry.sh` 从该 checkout 构建。该选项不适用于
+`--benchmark-only`。可用 `--output-dir` 改变 manifest tree，或用 `--archive` 改变默认的
+同级 `.tar.gz` 路径。
 
-默认输出树为 `IMAGES/orangepi/ivshmem-rk3588/`，同级
+默认两组输出树为 `IMAGES/orangepi/ivshmem-rk3588/`，同级
 `IMAGES/orangepi/ivshmem-rk3588.tar.gz` 是可直接复制并手动解包的发布包。解包后先进入
-`ivshmem-rk3588/` 并对 `SHA256SUMS` 执行 `sha256sum -c SHA256SUMS`。包内可部署路径：
+`ivshmem-rk3588/` 并对 `SHA256SUMS` 执行 `sha256sum -c SHA256SUMS`。benchmark-only
+默认使用独立目录 `IMAGES/orangepi/ivshmem-benchmark/` 和同名 `.tar.gz`，因此不会覆盖
+默认两组包。若显式指定的目标已有另一 artifact set 的包，脚本会拒绝替换。包内可部署路径：
 
 ```text
 guest/ivshmem/ballpick/linux/{Image,initramfs.cpio.gz}
 guest/ivshmem/ballpick/starry/{orangepi-5-plus,initramfs.cpio.gz}
 guest/ivshmem/ballpick/zephyr/{zephyr.bin,zephyr.dtb}
-guest/ivshmem/benchmark/starry/{orangepi-5-plus,initramfs.cpio.gz}
+guest/ivshmem/benchmark/linux/{Image,initramfs.cpio.gz}
 guest/ivshmem/benchmark/zephyr/{zephyr.bin,zephyr.dtb}
 ```
 
 BallPick functional 源码从 TGOSKits 的
 `apps/axvisor/normal/board-ballpick-robot/ivshmem/functional` 读取，Linux 与 StarryOS
-initramfs 都把 helper 安装为 `/usr/bin/ballpick-ivshmem-job`。benchmark 的 Starry
-initramfs 仍使用构建侧的 `ivc-starry-bench` 输入，但安装为
-`/usr/bin/ivshmem-starry-bench`，与保留的旧 IVC 方案区分。
+initramfs 都把 helper 安装为 `/usr/bin/ballpick-ivshmem-job`。benchmark 的 Linux
+用户态由当前 `linux-ivshmem-subscriber` 静态 C 库链接，安装为
+`/usr/bin/ivshmem-linux-bench`。为对齐 Rust-Shyper 的 Linux testShmem Makefile 默认
+`CFLAGS=-g`，benchmark 用户态使用 `-O0 -g`；BallPick 和 Linux 静态库的构建参数不变。
+initramfs 的 `/init` 来自同一 TGOSKits benchmark 目录，核对
+`/etc/ivshmem-linux-release` 后加载同一 KDIR 构建的
+`/lib/modules/ivshmem.ko`。benchmark Linux initramfs 包含动态提示符所需的
+BusyBox `ash`、`sh`、`mount`、`grep`、`cat`、`insmod`、`sleep` 等 applet。
 
 包只包含客户机启动输入，不含 AxVisor VM 配置或 FIT。手动部署时，将所选用例的 Linux
 `Image`/initramfs、StarryOS kernel/initramfs、Zephyr BIN/runtime DTB 分别复制到板端镜像
 流程现有的对应输入位置；BallPick Linux initramfs 已包含与同一 KDIR 构建的 write-back
-`ivshmem.ko`，两个用例复用同一个 StarryOS kernel。不要把这些文件暂存回 TGOSKits 源码树。
+`ivshmem.ko`。两类 Linux initramfs 都不复用另一 case 的模块副本。不要把这些文件暂存回
+TGOSKits 源码树。
 
-`manifest.toml` 记录 Linux release、固定的 100 次 benchmark 迭代、TGOSKits
-ref/commit、tgosimages commit 和每个产物的 SHA-256，不写构建机绝对路径。两个 Zephyr BIN
-都会检查 ARM64 `B` 首指令、偏移 `0x38` 的 `ARMd` magic，以及 ELF 首个 `LOAD` 段位于
-`0x40000000`；每个用例的 runtime DTB 会删除编译期 PCI host、虚拟 PL011 和对应
-`zephyr,*` chosen 属性。脚本不会向 TGOSKits 工作树写入 VM 配置、cargo target、客户机
-root 或最终产物。
+`manifest.toml` 记录 `artifact_set=all|benchmark`、Linux release 与模块 SHA-256、
+prepared 100 轮 benchmark、TGOSKits source mode/ref/commit/worktree、tgosimages commit、
+全部 benchmark 源输入及产物的 SHA-256，不写构建机绝对路径。Zephyr BIN 会检查 ARM64 `B`
+首指令、偏移 `0x38` 的 `ARMd` magic，以及 ELF 首个 `LOAD` 段位于 `0x40000000`；
+runtime DTB 会删除编译期 PCI host、虚拟 PL011 和对应 `zephyr,*` chosen 属性。脚本不会向
+TGOSKits 工作树写入 VM 配置、cargo target、客户机 root 或最终产物。
+
+产物打包后按 TGOSKits benchmark README 验收：
+
+```bash
+cargo xtask axvisor test board \
+  --board orangepi-5-plus-ivshmem-benchmark \
+  --board-type OrangePi-5-Plus
+```
+
+验收要求四档 256 KiB、512 KiB、1 MiB、10 MiB 各 100 轮，Linux 输出
+`AXVISOR_IVSHMEM_BENCH_RESULT=PASS mode=roundtrip` 并正常退出，Zephyr 输出
+`IVSHMEM Zephyr benchmark echo pass`，总发送与接收字节数均为 `1232076800`。
 
 ### 3.10 构建 QEMU AArch64 IVSHMEM mixed-guest 镜像
 

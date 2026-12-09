@@ -9,8 +9,14 @@ build_paths_init "${TGOSIMAGES_ROOT}"
 source "${TGOSIMAGES_ROOT}/scripts/lib/utils.sh"
 
 TGOSKITS_REPO_URL="${TGOSKITS_REPO_URL:-https://github.com/rcore-os/tgoskits.git}"
+TGOSKITS_REF_WAS_SET=0
+[[ -z "${TGOSKITS_REF+x}" ]] || TGOSKITS_REF_WAS_SET=1
 TGOSKITS_REF="${TGOSKITS_REF:-dev}"
-OUTPUT_DIR="${OUTPUT_DIR:-${TGOSIMAGES_ROOT}/IMAGES/orangepi/ivshmem-rk3588}"
+TGOSKITS_SRC_DIR_WAS_SET=0
+[[ -z "${TGOSKITS_SRC_DIR+x}" ]] || TGOSKITS_SRC_DIR_WAS_SET=1
+TGOSKITS_SRC_DIR="${TGOSKITS_SRC_DIR:-}"
+PACKAGE_MODE=all
+OUTPUT_DIR="${OUTPUT_DIR:-}"
 BUILD_ROOT="${IVSHMEM_BOARD_BUILD_DIR:-${BUILD_DIR}/ivshmem-rk3588}"
 
 LINUX_KDIR="${LINUX_KDIR:-${KDIR:-}}"
@@ -32,22 +38,64 @@ ARCHIVE_SHA_TMP=""
 OUTPUT_PARENT=""
 OUTPUT_BASENAME=""
 
-PACKAGE_ARTIFACTS=(
+BALLPICK_PACKAGE_ARTIFACTS=(
     guest/ivshmem/ballpick/linux/Image
     guest/ivshmem/ballpick/linux/initramfs.cpio.gz
     guest/ivshmem/ballpick/starry/orangepi-5-plus
     guest/ivshmem/ballpick/starry/initramfs.cpio.gz
     guest/ivshmem/ballpick/zephyr/zephyr.bin
     guest/ivshmem/ballpick/zephyr/zephyr.dtb
+)
+BENCHMARK_PACKAGE_ARTIFACTS=(
+    guest/ivshmem/benchmark/linux/Image
+    guest/ivshmem/benchmark/linux/initramfs.cpio.gz
+    guest/ivshmem/benchmark/zephyr/zephyr.bin
+    guest/ivshmem/benchmark/zephyr/zephyr.dtb
+)
+LEGACY_ALL_PACKAGE_ARTIFACTS=(
+    "${BALLPICK_PACKAGE_ARTIFACTS[@]}"
     guest/ivshmem/benchmark/starry/orangepi-5-plus
     guest/ivshmem/benchmark/starry/initramfs.cpio.gz
     guest/ivshmem/benchmark/zephyr/zephyr.bin
     guest/ivshmem/benchmark/zephyr/zephyr.dtb
 )
+PACKAGE_ARTIFACTS=()
 
-TGOSKITS_SRC_DIR=""
+BENCHMARK_TGOSKITS_INPUTS=(
+    Cargo.lock
+    rust-toolchain.toml
+    apps/common/ivshmem/include/ivshmem.h
+    apps/common/ivshmem/include/tgos_ivshmem_app.h
+    apps/linux/ivshmem/message-peer/Cargo.toml
+    apps/linux/ivshmem/message-peer/build.rs
+    apps/linux/ivshmem/message-peer/src/ffi.rs
+    apps/linux/ivshmem/message-peer/src/ivshmem.rs
+    apps/linux/ivshmem/message-peer/src/lib.rs
+    apps/linux/ivshmem/message-peer/src/record.rs
+    apps/linux/ivshmem/benchmark/main.c
+    apps/linux/ivshmem/bar2-wb/Kbuild
+    apps/linux/ivshmem/bar2-wb/ivshmem.c
+    apps/zephyr/ivshmem/CMakeLists.txt
+    apps/zephyr/ivshmem/rust/Cargo.toml
+    apps/zephyr/ivshmem/rust/src/lib.rs
+    apps/zephyr/ivshmem/zephyr/module.yml
+    apps/zephyr/ivshmem/samples/benchmark/CMakeLists.txt
+    apps/zephyr/ivshmem/samples/benchmark/prj.conf
+    apps/zephyr/ivshmem/samples/benchmark/prepared.conf
+    apps/zephyr/ivshmem/samples/benchmark/src/main.c
+    apps/zephyr/ivshmem/samples/benchmark/boards/orangepi_5_plus_rk3588.overlay
+    benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/README.md
+    benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/guest-linux.toml
+    benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/guest-zephyr.toml
+    benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/linux-init.sh
+    benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/board-orangepi-5-plus-ivshmem-benchmark.toml
+)
+
 TGOSKITS_COMMIT=""
 TGOSIMAGES_COMMIT=""
+TGOSKITS_SOURCE_MODE=""
+TGOSKITS_WORKTREE=""
+TGOSKITS_STATUS_BEFORE=""
 WORK_DIR=""
 FUNCTIONAL_DIR=""
 BENCHMARK_DIR=""
@@ -56,9 +104,11 @@ ZEPHYR_BENCHMARK_DIR=""
 ZEPHYR_MODULE_DIR=""
 BALLPICK_LINUX_INITRAMFS=""
 BALLPICK_STARRY_INITRAMFS=""
-BENCHMARK_STARRY_INITRAMFS=""
+BENCHMARK_LINUX_INITRAMFS=""
 ZEPHYR_BALLPICK_DTB=""
 ZEPHYR_BENCHMARK_DTB=""
+LINUX_IVSHMEM_LIB=""
+LINUX_MODULE=""
 
 usage() {
     cat <<'EOF'
@@ -66,25 +116,34 @@ Build an Orange Pi 5 Plus RK3588 IVSHMEM guest artifact package.
 
 Usage:
   scripts/apps/ivshmem-board-artifacts.sh \
-    --tgoskits-ref <ref> \
     --linux-kdir <prepared-Linux-KDIR> \
     --busybox <AArch64-BusyBox> \
+    [--tgoskits-ref <ref> | --tgoskits-src <path>] \
     [options]
 
 Required:
-  --tgoskits-ref <ref>            Managed TGOSKits ref
   --linux-kdir <dir>              Matching arm64 Linux KDIR
   --busybox <path>                Matching AArch64 BusyBox
 
 Options:
+  --tgoskits-ref <ref>            Managed TGOSKits ref (default: dev); with
+                                  --tgoskits-src, require matching HEAD
+  --tgoskits-src <path>           Use this TGOSKits checkout without fetch,
+                                  reset, checkout, or patch; dirty is allowed
   --tgoskits-repo-url <url|path>  Default: rcore-os/tgoskits
+  --benchmark-only                Build only the Linux initiator + Zephyr echo
+                                  pair, without StarryOS, BallPick, clang, or
+                                  rust-lld
   --linux-cross-compile <prefix>  Default: CROSS_COMPILE or aarch64-linux-gnu-
   --musl-cc <path|name>           Default: aarch64-linux-musl-gcc
   --musl-ar <path|name>           Default: aarch64-linux-musl-ar
   --musl-loader <path>            Needed for dynamic BusyBox
   --starry-image <path>           Reuse exact-source StarryOS
   --starry-source-commit <sha>    Must equal the managed TGOSKits commit
-  --output-dir <path>             Default: IMAGES/orangepi/ivshmem-rk3588
+  --output-dir <path>             Default: IMAGES/orangepi/ivshmem-rk3588 for
+                                  the default package, or
+                                  IMAGES/orangepi/ivshmem-benchmark for
+                                  --benchmark-only
   --archive <path>                Default: <output-dir>.tar.gz
   -h, --help
 
@@ -97,7 +156,9 @@ Example:
     --musl-cc /path/to/aarch64-linux-musl-gcc \
     --musl-ar /path/to/aarch64-linux-musl-ar
 
-The package contains the ten required guest files, manifest.toml and SHA256SUMS.
+The default package contains ten guest files: six BallPick files and the four
+Linux/Zephyr benchmark files. --benchmark-only contains only the four benchmark
+files. Both include manifest.toml and SHA256SUMS.
 EOF
 }
 
@@ -108,7 +169,19 @@ need_arg() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tgoskits-repo-url) need_arg "$@"; TGOSKITS_REPO_URL="$2"; shift 2 ;;
-        --tgoskits-ref) need_arg "$@"; TGOSKITS_REF="$2"; shift 2 ;;
+        --tgoskits-ref)
+            need_arg "$@"
+            TGOSKITS_REF="$2"
+            TGOSKITS_REF_WAS_SET=1
+            shift 2
+            ;;
+        --tgoskits-src|--tgoskits-src-dir)
+            need_arg "$@"
+            TGOSKITS_SRC_DIR="$2"
+            TGOSKITS_SRC_DIR_WAS_SET=1
+            shift 2
+            ;;
+        --benchmark-only) PACKAGE_MODE=benchmark; shift ;;
         --linux-kdir) need_arg "$@"; LINUX_KDIR="$2"; shift 2 ;;
         --busybox) need_arg "$@"; BUSYBOX="$2"; shift 2 ;;
         --linux-cross-compile) need_arg "$@"; LINUX_CROSS_COMPILE="$2"; shift 2 ;;
@@ -124,8 +197,29 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -n "${TGOSKITS_REPO_URL}" ]] || die "TGOSKITS repository must not be empty"
-[[ -n "${TGOSKITS_REF}" ]] || die "TGOSKITS ref must not be empty"
+case "${PACKAGE_MODE}" in
+    all)
+        [[ -n "${OUTPUT_DIR}" ]] ||
+            OUTPUT_DIR="${TGOSIMAGES_ROOT}/IMAGES/orangepi/ivshmem-rk3588"
+        PACKAGE_ARTIFACTS=(
+            "${BALLPICK_PACKAGE_ARTIFACTS[@]}"
+            "${BENCHMARK_PACKAGE_ARTIFACTS[@]}"
+        )
+        ;;
+    benchmark)
+        [[ -n "${OUTPUT_DIR}" ]] ||
+            OUTPUT_DIR="${TGOSIMAGES_ROOT}/IMAGES/orangepi/ivshmem-benchmark"
+        PACKAGE_ARTIFACTS=("${BENCHMARK_PACKAGE_ARTIFACTS[@]}")
+        [[ -z "${STARRY_IMAGE_OVERRIDE}${STARRY_SOURCE_COMMIT}" ]] ||
+            die "--starry-image/--starry-source-commit are unavailable with --benchmark-only"
+        ;;
+    *) die "Unknown package mode: ${PACKAGE_MODE}" ;;
+esac
+
+if [[ ${TGOSKITS_SRC_DIR_WAS_SET} -eq 0 ]]; then
+    [[ -n "${TGOSKITS_REPO_URL}" ]] || die "TGOSKITS repository must not be empty"
+    [[ -n "${TGOSKITS_REF}" ]] || die "TGOSKITS ref must not be empty"
+fi
 [[ -n "${LINUX_KDIR}" ]] || die "--linux-kdir is required"
 [[ -n "${BUSYBOX}" ]] || die "--busybox is required"
 if [[ -n "${STARRY_IMAGE_OVERRIDE}" && -z "${STARRY_SOURCE_COMMIT}" ]]; then
@@ -177,8 +271,10 @@ resolve_inputs() {
     export PATH
 
     READELF=$(resolve_executable "readelf" "${READELF}")
-    CLANG=$(resolve_executable "clang" "${CLANG}")
-    RUST_LLD=$(resolve_executable "rust-lld" "${RUST_LLD}")
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        CLANG=$(resolve_executable "clang" "${CLANG}")
+        RUST_LLD=$(resolve_executable "rust-lld" "${RUST_LLD}")
+    fi
     if [[ -n "${MUSL_LOADER}" ]]; then
         [[ "${MUSL_LOADER}" == /* ]] || die "--musl-loader must be absolute"
         [[ -s "${MUSL_LOADER}" ]] || die "musl loader not found: ${MUSL_LOADER}"
@@ -197,49 +293,96 @@ resolve_inputs() {
 }
 
 resolve_tgoskits() {
+    local source_top actual_commit expected_commit
+
     [[ "${BUILD_ROOT}" != / ]] || die "Refusing to use / as build root"
     mkdir -p "${BUILD_ROOT}"
     BUILD_ROOT=$(cd "${BUILD_ROOT}" && pwd -P)
-    TGOSKITS_SRC_DIR="${BUILD_ROOT}/tgoskits"
     WORK_DIR="${BUILD_ROOT}/work"
 
-    clone_repository "${TGOSKITS_REPO_URL}" "${TGOSKITS_SRC_DIR}"
-    if git -C "${TGOSKITS_SRC_DIR}" remote get-url origin >/dev/null 2>&1; then
-        git -C "${TGOSKITS_SRC_DIR}" remote set-url origin "${TGOSKITS_REPO_URL}"
+    if [[ ${TGOSKITS_SRC_DIR_WAS_SET} -eq 1 ]]; then
+        source_top=$(git -C "${TGOSKITS_SRC_DIR}" rev-parse --show-toplevel 2>/dev/null) ||
+            die "Explicit TGOSKits source is not a Git checkout: ${TGOSKITS_SRC_DIR}"
+        TGOSKITS_SRC_DIR=$(cd "${source_top}" && pwd -P)
+        TGOSKITS_SOURCE_MODE=local
+        actual_commit=$(git -C "${TGOSKITS_SRC_DIR}" rev-parse HEAD)
+        if [[ ${TGOSKITS_REF_WAS_SET} -eq 1 ]]; then
+            expected_commit=$(git -C "${TGOSKITS_SRC_DIR}" rev-parse --verify \
+                "${TGOSKITS_REF}^{commit}" 2>/dev/null) ||
+                die "TGOSKits ref is not available in the explicit checkout: ${TGOSKITS_REF}"
+            [[ "${actual_commit}" == "${expected_commit}" ]] ||
+                die "Explicit TGOSKits HEAD ${actual_commit} does not match ${TGOSKITS_REF} (${expected_commit})"
+        else
+            TGOSKITS_REF=local
+        fi
     else
-        git -C "${TGOSKITS_SRC_DIR}" remote add origin "${TGOSKITS_REPO_URL}"
+        TGOSKITS_SOURCE_MODE=managed
+        TGOSKITS_SRC_DIR="${BUILD_ROOT}/tgoskits"
+        clone_repository "${TGOSKITS_REPO_URL}" "${TGOSKITS_SRC_DIR}"
+        if git -C "${TGOSKITS_SRC_DIR}" remote get-url origin >/dev/null 2>&1; then
+            git -C "${TGOSKITS_SRC_DIR}" remote set-url origin "${TGOSKITS_REPO_URL}"
+        else
+            git -C "${TGOSKITS_SRC_DIR}" remote add origin "${TGOSKITS_REPO_URL}"
+        fi
+        prepare_patched_source "${TGOSKITS_SRC_DIR}" "${TGOSKITS_REF}" \
+            /nonexistent-tgos-patches
+        TGOSKITS_SRC_DIR=$(cd "$(git -C "${TGOSKITS_SRC_DIR}" rev-parse --show-toplevel)" &&
+            pwd -P)
     fi
-    prepare_patched_source "${TGOSKITS_SRC_DIR}" "${TGOSKITS_REF}" /nonexistent-tgos-patches
-    TGOSKITS_SRC_DIR=$(cd "$(git -C "${TGOSKITS_SRC_DIR}" rev-parse --show-toplevel)" &&
-        pwd -P)
     TGOSKITS_COMMIT=$(git -C "${TGOSKITS_SRC_DIR}" rev-parse HEAD)
     FUNCTIONAL_DIR="${TGOSKITS_SRC_DIR}/apps/axvisor/normal/board-ballpick-robot/ivshmem/functional"
     BENCHMARK_DIR="${TGOSKITS_SRC_DIR}/benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark"
     POSIX_CLIENT_DIR="${FUNCTIONAL_DIR}/client"
     ZEPHYR_BENCHMARK_DIR="${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/samples/benchmark"
     ZEPHYR_MODULE_DIR="${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem"
-    [[ -z "$(git -C "${TGOSKITS_SRC_DIR}" status --short --untracked-files=normal -- \
-        . ':(exclude).patch_stamps')" ]] ||
-        die "Managed TGOSKits checkout is dirty"
+    TGOSKITS_STATUS_BEFORE=$(git -C "${TGOSKITS_SRC_DIR}" status --short \
+        --untracked-files=normal -- . ':(exclude).patch_stamps')
+    if [[ -n "${TGOSKITS_STATUS_BEFORE}" ]]; then
+        [[ "${TGOSKITS_SOURCE_MODE}" == local ]] ||
+            die "Managed TGOSKits checkout is dirty"
+        TGOSKITS_WORKTREE=dirty
+        warn "Building the exact dirty TGOSKits checkout at ${TGOSKITS_SRC_DIR}"
+    else
+        TGOSKITS_WORKTREE=clean
+    fi
 }
 
 validate_tgoskits() {
-    local required
+    local input required
     for required in \
-        "${TGOSKITS_SRC_DIR}/apps/common/ivc/include/ivc.h" \
+        "${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include/ivshmem.h" \
+        "${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include/tgos_ivshmem_app.h" \
         "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/message-peer/Cargo.toml" \
         "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/bar2-wb/ivshmem.c" \
-        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/Makefile" \
-        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/board-orangepi-5-plus.toml" \
         "${ZEPHYR_MODULE_DIR}/zephyr/module.yml" \
-        "${FUNCTIONAL_DIR}/guest-init.c" \
-        "${FUNCTIONAL_DIR}/guest-job.sh" \
-        "${FUNCTIONAL_DIR}/linux-init.sh" \
-        "${POSIX_CLIENT_DIR}/roundtrip.c" \
-        "${POSIX_CLIENT_DIR}/zephyr/CMakeLists.txt" \
-        "${BENCHMARK_DIR}/guest-init.c" \
-        "${ZEPHYR_BENCHMARK_DIR}/CMakeLists.txt"; do
+        "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/benchmark/main.c" \
+        "${BENCHMARK_DIR}/linux-init.sh" \
+        "${BENCHMARK_DIR}/guest-linux.toml" \
+        "${BENCHMARK_DIR}/guest-zephyr.toml" \
+        "${BENCHMARK_DIR}/board-orangepi-5-plus-ivshmem-benchmark.toml" \
+        "${ZEPHYR_BENCHMARK_DIR}/CMakeLists.txt" \
+        "${ZEPHYR_BENCHMARK_DIR}/prepared.conf" \
+        "${ZEPHYR_BENCHMARK_DIR}/src/main.c" \
+        "${ZEPHYR_BENCHMARK_DIR}/boards/orangepi_5_plus_rk3588.overlay"; do
         [[ -s "${required}" ]] || die "Required TGOSkits input missing: ${required}"
+    done
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        for required in \
+            "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/board-orangepi-5-plus.toml" \
+            "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_ivshmem.c" \
+            "${FUNCTIONAL_DIR}/guest-init.c" \
+            "${FUNCTIONAL_DIR}/guest-job.sh" \
+            "${FUNCTIONAL_DIR}/linux-init.sh" \
+            "${POSIX_CLIENT_DIR}/roundtrip.c" \
+            "${POSIX_CLIENT_DIR}/zephyr/CMakeLists.txt"; do
+            [[ -s "${required}" ]] ||
+                die "Required TGOSkits input missing: ${required}"
+        done
+    fi
+
+    for input in "${BENCHMARK_TGOSKITS_INPUTS[@]}"; do
+        [[ -s "${TGOSKITS_SRC_DIR}/${input}" ]] ||
+            die "Required benchmark source input missing: ${TGOSKITS_SRC_DIR}/${input}"
     done
 }
 
@@ -249,18 +392,11 @@ prepare_work() {
     mkdir -p "${WORK_DIR}/bin" "${WORK_DIR}/cargo-target" "${WORK_DIR}/module"
 }
 
-build_starry_apps() {
-    AXIVC_BENCH_ITERATIONS=100 AXIVC_BENCH_PREPARED=1 \
-        build_make -C "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem" all \
-            BUILD_DIR="${WORK_DIR}/starry-apps" CC="${MUSL_CC}"
-}
-
 musl_compile() {
     "${MUSL_CC}" -std=c11 -O2 -Wall -Wextra -Wpedantic -fno-common "$@"
 }
 
-build_posix_clients() {
-    local client="${POSIX_CLIENT_DIR}"
+build_linux_c_lib() {
     local target="${WORK_DIR}/cargo-target"
     (
         cd "${TGOSKITS_SRC_DIR}"
@@ -269,26 +405,43 @@ build_posix_clients() {
         CC_aarch64_unknown_linux_musl="${MUSL_CC}" \
         AR_aarch64_unknown_linux_musl="${MUSL_AR}" \
         RUSTFLAGS="-C target-feature=+crt-static" \
-            cargo build --release --package linux-ivshmem-subscriber --lib \
+            cargo build --locked --release --package linux-ivshmem-subscriber --lib \
                 --target aarch64-unknown-linux-musl --target-dir "${target}"
     )
-    local linux_lib="${target}/aarch64-unknown-linux-musl/release/liblinux_ivc.a"
-    [[ -s "${linux_lib}" ]] || die "Linux C ABI library was not built"
+    LINUX_IVSHMEM_LIB="${target}/aarch64-unknown-linux-musl/release/liblinux_ivshmem.a"
+    [[ -s "${LINUX_IVSHMEM_LIB}" ]] ||
+        die "Linux C ABI library was not built: ${LINUX_IVSHMEM_LIB}"
+}
 
+build_ballpick_clients() {
+    local client="${POSIX_CLIENT_DIR}"
     musl_compile -D_POSIX_C_SOURCE=200809L -DBALLPICK_LOCAL_PEER_ID=0 \
-        -I"${TGOSKITS_SRC_DIR}/apps/common/ivc/include" \
+        -I"${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include" \
         -I"${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/lib" \
-        "${client}/roundtrip.c" "${client}/posix.c" "${linux_lib}" \
+        "${client}/roundtrip.c" "${client}/posix.c" "${LINUX_IVSHMEM_LIB}" \
         -static -no-pie -Wl,--gc-sections \
         -o "${WORK_DIR}/bin/ivshmem-roundtrip-linux"
     musl_compile -D_POSIX_C_SOURCE=200809L -DBALLPICK_LOCAL_PEER_ID=1 \
-        -I"${TGOSKITS_SRC_DIR}/apps/common/ivc/include" \
-        -I"${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/samples/common" \
+        -I"${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include" \
+        -I"${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/lib" \
         -I"${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src" \
         "${client}/roundtrip.c" "${client}/posix.c" \
-        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_axivc.c" \
+        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_ivshmem.c" \
         -static -no-pie -Wl,--gc-sections \
         -o "${WORK_DIR}/bin/ivshmem-roundtrip-starry"
+}
+
+build_linux_benchmark() {
+    musl_compile \
+        -O0 -g \
+        -D_POSIX_C_SOURCE=200809L \
+        -DIVSHMEM_BENCH_PREPARED=1 \
+        -DIVSHMEM_BENCH_ITERATIONS=100 \
+        -I"${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include" \
+        "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/benchmark/main.c" \
+        "${LINUX_IVSHMEM_LIB}" \
+        -static -no-pie -Wl,--gc-sections \
+        -o "${WORK_DIR}/bin/ivshmem-linux-bench"
 }
 
 compile_init() {
@@ -301,18 +454,19 @@ compile_init() {
     "${RUST_LLD}" -flavor gnu -static -e _start "${output}.o" -o "${output}"
 }
 
-build_inits() {
+build_ballpick_inits() {
     compile_init "${FUNCTIONAL_DIR}/guest-init.c" "${WORK_DIR}/bin/ballpick-starry-init"
-    compile_init "${BENCHMARK_DIR}/guest-init.c" "${WORK_DIR}/bin/benchmark-starry-init"
 }
 
-build_zephyr() {
-    AXIVC_BENCH_ITERATIONS=100 AXIVC_BENCH_PREPARED=1 \
-        "${TGOSIMAGES_ROOT}/scripts/os/zephyr.sh" orangepi-5-plus \
-            --app "${POSIX_CLIENT_DIR}/zephyr" --extra-module "${ZEPHYR_MODULE_DIR}" \
-            --images-dir "${WORK_DIR}/zephyr/ballpick" --image-name zephyr \
-            --build-subdir objects/zephyr/ivshmem-rk3588-ballpick
-    AXIVC_BENCH_ITERATIONS=100 AXIVC_BENCH_PREPARED=1 \
+build_zephyr_ballpick() {
+    "${TGOSIMAGES_ROOT}/scripts/os/zephyr.sh" orangepi-5-plus \
+        --app "${POSIX_CLIENT_DIR}/zephyr" --extra-module "${ZEPHYR_MODULE_DIR}" \
+        --images-dir "${WORK_DIR}/zephyr/ballpick" --image-name zephyr \
+        --build-subdir objects/zephyr/ivshmem-rk3588-ballpick
+}
+
+build_zephyr_benchmark() {
+    IVSHMEM_BENCH_ITERATIONS=100 IVSHMEM_BENCH_PREPARED=1 \
         "${TGOSIMAGES_ROOT}/scripts/os/zephyr.sh" orangepi-5-plus \
             --app "${ZEPHYR_BENCHMARK_DIR}" --extra-module "${ZEPHYR_MODULE_DIR}" \
             --images-dir "${WORK_DIR}/zephyr/benchmark" --image-name zephyr \
@@ -345,6 +499,9 @@ build_module() {
         --kernel-build-dir "${LINUX_KDIR}" \
         --output-dir "${WORK_DIR}/module" \
         --arch arm64 --cross-compile "${LINUX_CROSS_COMPILE}"
+    LINUX_MODULE="${WORK_DIR}/module/ivshmem.ko"
+    [[ -s "${LINUX_MODULE}" ]] ||
+        die "Linux KDIR did not produce ${LINUX_MODULE}"
 }
 
 make_root() {
@@ -385,40 +542,46 @@ pack_initramfs() {
 }
 
 build_initramfs() {
-    local linux_root="${WORK_DIR}/roots/ballpick-linux"
-    local starry_root="${WORK_DIR}/roots/ballpick-starry"
-    local bench_root="${WORK_DIR}/roots/benchmark-starry"
+    local bench_root="${WORK_DIR}/roots/benchmark-linux"
 
-    make_root "${linux_root}" linux-ivshmem
-    install_busybox "${linux_root}"
-    install -m 0755 "${WORK_DIR}/bin/ivshmem-roundtrip-linux" \
-        "${linux_root}/usr/bin/ivshmem-roundtrip"
-    install -m 0755 "${FUNCTIONAL_DIR}/guest-job.sh" \
-        "${linux_root}/usr/bin/ballpick-ivshmem-job"
-    install -m 0644 "${WORK_DIR}/module/ivshmem.ko" \
-        "${linux_root}/lib/modules/ivshmem.ko"
-    install -m 0755 "${FUNCTIONAL_DIR}/linux-init.sh" "${linux_root}/init"
-    printf '%s\n' "${LINUX_RELEASE}" >"${linux_root}/etc/ivshmem-release"
-    printf '%s\n' ivshmem >"${linux_root}/etc/modules-load.d/ivshmem.conf"
-    BALLPICK_LINUX_INITRAMFS="${WORK_DIR}/ballpick-linux.cpio.gz"
-    pack_initramfs "${linux_root}" "${BALLPICK_LINUX_INITRAMFS}"
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        local linux_root="${WORK_DIR}/roots/ballpick-linux"
+        local starry_root="${WORK_DIR}/roots/ballpick-starry"
 
-    make_root "${starry_root}" starry-ivshmem
-    install_busybox "${starry_root}"
-    install -m 0755 "${WORK_DIR}/bin/ballpick-starry-init" "${starry_root}/init"
-    install -m 0755 "${WORK_DIR}/bin/ivshmem-roundtrip-starry" \
-        "${starry_root}/usr/bin/ivshmem-roundtrip"
-    install -m 0755 "${FUNCTIONAL_DIR}/guest-job.sh" \
-        "${starry_root}/usr/bin/ballpick-ivshmem-job"
-    BALLPICK_STARRY_INITRAMFS="${WORK_DIR}/ballpick-starry.cpio.gz"
-    pack_initramfs "${starry_root}" "${BALLPICK_STARRY_INITRAMFS}"
+        make_root "${linux_root}" linux-ivshmem
+        install_busybox "${linux_root}"
+        install -m 0755 "${WORK_DIR}/bin/ivshmem-roundtrip-linux" \
+            "${linux_root}/usr/bin/ivshmem-roundtrip"
+        install -m 0755 "${FUNCTIONAL_DIR}/guest-job.sh" \
+            "${linux_root}/usr/bin/ballpick-ivshmem-job"
+        install -m 0644 "${LINUX_MODULE}" \
+            "${linux_root}/lib/modules/ivshmem.ko"
+        install -m 0755 "${FUNCTIONAL_DIR}/linux-init.sh" "${linux_root}/init"
+        printf '%s\n' "${LINUX_RELEASE}" >"${linux_root}/etc/ivshmem-release"
+        printf '%s\n' ivshmem >"${linux_root}/etc/modules-load.d/ivshmem.conf"
+        BALLPICK_LINUX_INITRAMFS="${WORK_DIR}/ballpick-linux.cpio.gz"
+        pack_initramfs "${linux_root}" "${BALLPICK_LINUX_INITRAMFS}"
 
-    make_root "${bench_root}" starry-ivshmem-benchmark
-    install -m 0755 "${WORK_DIR}/bin/benchmark-starry-init" "${bench_root}/init"
-    install -m 0755 "${WORK_DIR}/starry-apps/ivc-starry-bench" \
-        "${bench_root}/usr/bin/ivshmem-starry-bench"
-    BENCHMARK_STARRY_INITRAMFS="${WORK_DIR}/benchmark-starry.cpio.gz"
-    pack_initramfs "${bench_root}" "${BENCHMARK_STARRY_INITRAMFS}"
+        make_root "${starry_root}" starry-ivshmem
+        install_busybox "${starry_root}"
+        install -m 0755 "${WORK_DIR}/bin/ballpick-starry-init" "${starry_root}/init"
+        install -m 0755 "${WORK_DIR}/bin/ivshmem-roundtrip-starry" \
+            "${starry_root}/usr/bin/ivshmem-roundtrip"
+        install -m 0755 "${FUNCTIONAL_DIR}/guest-job.sh" \
+            "${starry_root}/usr/bin/ballpick-ivshmem-job"
+        BALLPICK_STARRY_INITRAMFS="${WORK_DIR}/ballpick-starry.cpio.gz"
+        pack_initramfs "${starry_root}" "${BALLPICK_STARRY_INITRAMFS}"
+    fi
+
+    make_root "${bench_root}" linux-ivshmem-benchmark
+    install_busybox "${bench_root}"
+    install -m 0755 "${WORK_DIR}/bin/ivshmem-linux-bench" \
+        "${bench_root}/usr/bin/ivshmem-linux-bench"
+    install -m 0644 "${LINUX_MODULE}" "${bench_root}/lib/modules/ivshmem.ko"
+    install -m 0755 "${BENCHMARK_DIR}/linux-init.sh" "${bench_root}/init"
+    printf '%s\n' "${LINUX_RELEASE}" >"${bench_root}/etc/ivshmem-linux-release"
+    BENCHMARK_LINUX_INITRAMFS="${WORK_DIR}/benchmark-linux.cpio.gz"
+    pack_initramfs "${bench_root}" "${BENCHMARK_LINUX_INITRAMFS}"
 }
 
 validate_zephyr() {
@@ -477,22 +640,58 @@ clean_dtb() {
     done
 }
 
+validate_benchmark_contract() {
+    grep -Fqx 'benchmark=/usr/bin/ivshmem-linux-bench' \
+        "${BENCHMARK_DIR}/linux-init.sh" ||
+        die "Benchmark Linux init does not use /usr/bin/ivshmem-linux-bench"
+    grep -Fqx 'release_file=/etc/ivshmem-linux-release' \
+        "${BENCHMARK_DIR}/linux-init.sh" ||
+        die "Benchmark Linux init release path is not /etc/ivshmem-linux-release"
+    grep -Fqx 'kernel_path = "/guest/ivshmem/benchmark/linux/Image"' \
+        "${BENCHMARK_DIR}/guest-linux.toml" ||
+        die "Benchmark Linux VM does not consume /guest/ivshmem/benchmark/linux/Image"
+    grep -Fqx 'ramdisk_path = "/guest/ivshmem/benchmark/linux/initramfs.cpio.gz"' \
+        "${BENCHMARK_DIR}/guest-linux.toml" ||
+        die "Benchmark Linux VM initramfs path does not match the package"
+    grep -Fqx 'kernel_path = "/guest/ivshmem/benchmark/zephyr/zephyr.bin"' \
+        "${BENCHMARK_DIR}/guest-zephyr.toml" ||
+        die "Benchmark Zephyr VM does not consume /guest/ivshmem/benchmark/zephyr/zephyr.bin"
+    grep -Fqx 'dtb_path = "/guest/ivshmem/benchmark/zephyr/zephyr.dtb"' \
+        "${BENCHMARK_DIR}/guest-zephyr.toml" ||
+        die "Benchmark Zephyr VM DTB path does not match the package"
+    grep -Fq 'IVSHMEM_BENCH_PREPARED=1' \
+        "${ZEPHYR_BENCHMARK_DIR}/CMakeLists.txt" ||
+        die "Benchmark Zephyr CMake does not require the prepared profile"
+    grep -Fq 'prepared.conf' "${ZEPHYR_BENCHMARK_DIR}/CMakeLists.txt" ||
+        die "Benchmark Zephyr CMake does not include prepared.conf"
+}
+
+validate_tgoskits_unchanged() {
+    local status_after
+    status_after=$(git -C "${TGOSKITS_SRC_DIR}" status --short \
+        --untracked-files=normal -- . ':(exclude).patch_stamps')
+    [[ "${status_after}" == "${TGOSKITS_STATUS_BEFORE}" ]] ||
+        die "TGOSKits checkout changed during the build"
+}
+
 validate_outputs() {
-    validate_zephyr ballpick "${WORK_DIR}/zephyr/ballpick" >/dev/null
     validate_zephyr benchmark "${WORK_DIR}/zephyr/benchmark" >/dev/null
-    ZEPHYR_BALLPICK_DTB="${WORK_DIR}/zephyr/ballpick/zephyr-runtime.dtb"
     ZEPHYR_BENCHMARK_DTB="${WORK_DIR}/zephyr/benchmark/zephyr-runtime.dtb"
-    clean_dtb ballpick "${WORK_DIR}/zephyr/ballpick/zephyr.dtb" "${ZEPHYR_BALLPICK_DTB}"
     clean_dtb benchmark "${WORK_DIR}/zephyr/benchmark/zephyr.dtb" "${ZEPHYR_BENCHMARK_DTB}"
-    fdtget -p "${ZEPHYR_BALLPICK_DTB}" /serial@feb90000 >/dev/null 2>&1 ||
-        die "BallPick DTB lacks UART6"
-    fdtget "${ZEPHYR_BALLPICK_DTB}" /aliases robot-uart >/dev/null 2>&1 ||
-        die "BallPick DTB lacks the robot UART alias"
     fdtget -p "${ZEPHYR_BENCHMARK_DTB}" /serial@feb50000 >/dev/null 2>&1 ||
         die "Benchmark DTB lacks the board console UART"
-    [[ -z "$(git -C "${TGOSKITS_SRC_DIR}" status --short --untracked-files=normal -- \
-        . ':(exclude).patch_stamps')" ]] ||
-        die "TGOSKits checkout changed during the build"
+    validate_benchmark_contract
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        validate_zephyr ballpick "${WORK_DIR}/zephyr/ballpick" >/dev/null
+        ZEPHYR_BALLPICK_DTB="${WORK_DIR}/zephyr/ballpick/zephyr-runtime.dtb"
+        clean_dtb ballpick "${WORK_DIR}/zephyr/ballpick/zephyr.dtb" \
+            "${ZEPHYR_BALLPICK_DTB}"
+        fdtget -p "${ZEPHYR_BALLPICK_DTB}" /serial@feb90000 >/dev/null 2>&1 ||
+            die "BallPick DTB lacks UART6"
+        fdtget "${ZEPHYR_BALLPICK_DTB}" /aliases robot-uart >/dev/null 2>&1 ||
+            die "BallPick DTB lacks the robot UART alias"
+    fi
+    validate_tgoskits_unchanged
 }
 
 reject_unsafe_destination() {
@@ -526,63 +725,138 @@ output_is_empty_directory() {
         [[ -z "$(find "$1" -mindepth 1 -print -quit)" ]]
 }
 
-package_file_is_expected() {
-    local relative="$1" artifact
-    [[ "${relative}" == manifest.toml || "${relative}" == SHA256SUMS ]] && return 0
+manifest_text_is_expected() {
+    local manifest="$1" artifact input
+
+    grep -qx 'schema_version = 1' <<<"${manifest}" &&
+        grep -qx "artifact_set = \"${PACKAGE_MODE}\"" <<<"${manifest}" &&
+        grep -qx 'platform = "orangepi-5-plus"' <<<"${manifest}" &&
+        grep -qx 'arch = "aarch64"' <<<"${manifest}" &&
+        grep -qx 'benchmark_kind = "linux-zephyr-ivshmem-roundtrip"' <<<"${manifest}" &&
+        grep -qx 'benchmark_prepared = true' <<<"${manifest}" &&
+        grep -qx 'benchmark_iterations = 100' <<<"${manifest}" &&
+        grep -qx 'benchmark_linux_kernel = "/guest/ivshmem/benchmark/linux/Image"' \
+            <<<"${manifest}" &&
+        grep -qx 'benchmark_linux_initramfs = "/guest/ivshmem/benchmark/linux/initramfs.cpio.gz"' \
+            <<<"${manifest}" &&
+        grep -qx 'benchmark_zephyr_kernel = "/guest/ivshmem/benchmark/zephyr/zephyr.bin"' \
+            <<<"${manifest}" &&
+        grep -qx 'benchmark_zephyr_dtb = "/guest/ivshmem/benchmark/zephyr/zephyr.dtb"' \
+            <<<"${manifest}" &&
+        grep -Eq '^linux_release = "[^"]+"$' <<<"${manifest}" &&
+        grep -Eq '^linux_module_sha256 = "[0-9a-f]{64}"$' <<<"${manifest}" &&
+        grep -Eq '^tgosimages_commit = "[0-9a-f]{40}"$' <<<"${manifest}" &&
+        grep -Eq '^tgoskits_source_mode = "(local|managed)"$' <<<"${manifest}" &&
+        grep -Eq '^tgoskits_worktree = "(clean|dirty)"$' <<<"${manifest}" &&
+        grep -Eq '^tgoskits_ref = ".*"$' <<<"${manifest}" &&
+        grep -Eq '^tgoskits_commit = "[0-9a-f]{40}"$' <<<"${manifest}" &&
+        grep -qx 'zephyr_image_base = "0x40000000"' <<<"${manifest}" &&
+        grep -qx 'checksums = "SHA256SUMS"' <<<"${manifest}" ||
+        return 1
+
+    [[ $(grep -c '^\[\[artifacts\]\]$' <<<"${manifest}") -eq \
+        ${#PACKAGE_ARTIFACTS[@]} ]] || return 1
+    [[ $(grep -c '^\[\[tgoskits_sources\]\]$' <<<"${manifest}") -eq \
+        ${#BENCHMARK_TGOSKITS_INPUTS[@]} ]] || return 1
     for artifact in "${PACKAGE_ARTIFACTS[@]}"; do
-        [[ "${relative}" == "${artifact}" ]] && return 0
+        grep -Fqx "path = \"${artifact}\"" <<<"${manifest}" || return 1
     done
-    return 1
+    for input in "${BENCHMARK_TGOSKITS_INPUTS[@]}"; do
+        grep -Fqx "path = \"${input}\"" <<<"${manifest}" || return 1
+    done
 }
 
-package_dir_is_expected() {
-    local relative="$1" artifact
-    for artifact in "${PACKAGE_ARTIFACTS[@]}"; do
-        [[ "${artifact}" == "${relative}"/* ]] && return 0
+legacy_all_manifest_is_expected() {
+    local manifest="$1" artifact
+
+    grep -qx 'schema_version = 1' <<<"${manifest}" &&
+        grep -qx 'platform = "orangepi-5-plus"' <<<"${manifest}" &&
+        grep -qx 'arch = "aarch64"' <<<"${manifest}" &&
+        grep -Eq '^linux_release = "[^"]+"$' <<<"${manifest}" &&
+        grep -qx 'benchmark_iterations = 100' <<<"${manifest}" &&
+        grep -Eq '^tgosimages_commit = "[0-9a-f]{40}"$' <<<"${manifest}" &&
+        grep -Eq '^tgoskits_ref = ".*"$' <<<"${manifest}" &&
+        grep -Eq '^tgoskits_commit = "[0-9a-f]{40}"$' <<<"${manifest}" &&
+        grep -qx 'zephyr_image_base = "0x40000000"' <<<"${manifest}" &&
+        grep -qx 'checksums = "SHA256SUMS"' <<<"${manifest}" ||
+        return 1
+    [[ $(grep -c '^\[\[artifacts\]\]$' <<<"${manifest}") -eq \
+        ${#LEGACY_ALL_PACKAGE_ARTIFACTS[@]} ]] || return 1
+    for artifact in "${LEGACY_ALL_PACKAGE_ARTIFACTS[@]}"; do
+        grep -Fqx "path = \"${artifact}\"" <<<"${manifest}" || return 1
     done
-    return 1
+}
+
+manifest_is_previous_package() {
+    local manifest="$1"
+    if manifest_text_is_expected "${manifest}"; then
+        return 0
+    fi
+    [[ "${PACKAGE_MODE}" == all ]] &&
+        legacy_all_manifest_is_expected "${manifest}"
 }
 
 output_is_previous_package() {
-    local root="$1" relative
+    local root="$1" relative manifest_contents artifact expected
     local manifest="${root}/manifest.toml"
+    local -a expected_artifacts=()
 
     [[ -d "${root}" && ! -L "${root}" ]] || return 1
-    for relative in "${PACKAGE_ARTIFACTS[@]}" manifest.toml SHA256SUMS; do
+    [[ -f "${manifest}" && ! -L "${manifest}" ]] || return 1
+    manifest_contents=$(<"${manifest}") || return 1
+    if manifest_text_is_expected "${manifest_contents}"; then
+        expected_artifacts=("${PACKAGE_ARTIFACTS[@]}")
+    elif [[ "${PACKAGE_MODE}" == all ]] &&
+        legacy_all_manifest_is_expected "${manifest_contents}"; then
+        expected_artifacts=("${LEGACY_ALL_PACKAGE_ARTIFACTS[@]}")
+    else
+        return 1
+    fi
+
+    for relative in "${expected_artifacts[@]}" manifest.toml SHA256SUMS; do
         [[ -f "${root}/${relative}" && ! -L "${root}/${relative}" ]] || return 1
     done
     [[ -z "$(find "${root}" -mindepth 1 ! -type f ! -type d -print -quit)" ]] ||
         return 1
     while IFS= read -r relative; do
-        package_file_is_expected "${relative}" || return 1
+        case "${relative}" in
+            manifest.toml|SHA256SUMS) continue ;;
+        esac
+        expected=0
+        for artifact in "${expected_artifacts[@]}"; do
+            if [[ "${relative}" == "${artifact}" ]]; then
+                expected=1
+                break
+            fi
+        done
+        [[ ${expected} -eq 1 ]] || return 1
     done < <(find "${root}" -type f -printf '%P\n')
     while IFS= read -r relative; do
-        package_dir_is_expected "${relative}" || return 1
+        expected=0
+        for artifact in "${expected_artifacts[@]}"; do
+            if [[ "${artifact}" == "${relative}"/* ]]; then
+                expected=1
+                break
+            fi
+        done
+        [[ ${expected} -eq 1 ]] || return 1
     done < <(find "${root}" -mindepth 1 -type d -printf '%P\n')
 
-    grep -qx 'schema_version = 1' "${manifest}" &&
-        grep -qx 'platform = "orangepi-5-plus"' "${manifest}" &&
-        grep -qx 'arch = "aarch64"' "${manifest}" &&
-        grep -Eq '^linux_release = "[^"]+"$' "${manifest}" &&
-        grep -qx 'benchmark_iterations = 100' "${manifest}" &&
-        grep -Eq '^tgosimages_commit = "[0-9a-f]{40}"$' "${manifest}" &&
-        grep -Eq '^tgoskits_ref = ".*"$' "${manifest}" &&
-        grep -Eq '^tgoskits_commit = "[0-9a-f]{40}"$' "${manifest}" &&
-        grep -qx 'zephyr_image_base = "0x40000000"' "${manifest}" &&
-        grep -qx 'checksums = "SHA256SUMS"' "${manifest}" ||
-        return 1
     (cd "${root}" && sha256sum -c SHA256SUMS >/dev/null 2>&1)
 }
 
 archive_is_previous_package() {
     local archive="$1"
     local checksum="${archive}.sha256"
-    local parent basename
+    local parent basename manifest
     [[ -f "${archive}" && ! -L "${archive}" ]] || return 1
     [[ -f "${checksum}" && ! -L "${checksum}" ]] || return 1
     parent=$(dirname "${archive}")
     basename=$(basename "${checksum}")
-    (cd "${parent}" && sha256sum -c "${basename}" >/dev/null 2>&1)
+    (cd "${parent}" && sha256sum -c "${basename}" >/dev/null 2>&1) || return 1
+    manifest=$(tar -xOzf "${archive}" --wildcards '*/manifest.toml' 2>/dev/null) ||
+        return 1
+    manifest_is_previous_package "${manifest}"
 }
 
 validate_output_destination() {
@@ -639,39 +913,69 @@ set_packaging_paths() {
 }
 
 stage_package() {
-    local manifest
+    local manifest input artifact module_sha
     STAGE_DIR=$(mktemp -d "${OUTPUT_PARENT}/.${OUTPUT_BASENAME}.XXXXXX")
     copy_artifact() { install -D -m 0644 "$1" "${STAGE_DIR}/$2"; }
-    copy_artifact "${LINUX_KDIR}/arch/arm64/boot/Image" guest/ivshmem/ballpick/linux/Image
-    copy_artifact "${BALLPICK_LINUX_INITRAMFS}" guest/ivshmem/ballpick/linux/initramfs.cpio.gz
-    copy_artifact "${STARRY_IMAGE}" guest/ivshmem/ballpick/starry/orangepi-5-plus
-    copy_artifact "${BALLPICK_STARRY_INITRAMFS}" guest/ivshmem/ballpick/starry/initramfs.cpio.gz
-    copy_artifact "${WORK_DIR}/zephyr/ballpick/zephyr" guest/ivshmem/ballpick/zephyr/zephyr.bin
-    copy_artifact "${ZEPHYR_BALLPICK_DTB}" guest/ivshmem/ballpick/zephyr/zephyr.dtb
-    copy_artifact "${STARRY_IMAGE}" guest/ivshmem/benchmark/starry/orangepi-5-plus
-    copy_artifact "${BENCHMARK_STARRY_INITRAMFS}" guest/ivshmem/benchmark/starry/initramfs.cpio.gz
+
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        copy_artifact "${LINUX_KDIR}/arch/arm64/boot/Image" \
+            guest/ivshmem/ballpick/linux/Image
+        copy_artifact "${BALLPICK_LINUX_INITRAMFS}" \
+            guest/ivshmem/ballpick/linux/initramfs.cpio.gz
+        copy_artifact "${STARRY_IMAGE}" \
+            guest/ivshmem/ballpick/starry/orangepi-5-plus
+        copy_artifact "${BALLPICK_STARRY_INITRAMFS}" \
+            guest/ivshmem/ballpick/starry/initramfs.cpio.gz
+        copy_artifact "${WORK_DIR}/zephyr/ballpick/zephyr" \
+            guest/ivshmem/ballpick/zephyr/zephyr.bin
+        copy_artifact "${ZEPHYR_BALLPICK_DTB}" \
+            guest/ivshmem/ballpick/zephyr/zephyr.dtb
+    fi
+    copy_artifact "${LINUX_KDIR}/arch/arm64/boot/Image" \
+        guest/ivshmem/benchmark/linux/Image
+    copy_artifact "${BENCHMARK_LINUX_INITRAMFS}" \
+        guest/ivshmem/benchmark/linux/initramfs.cpio.gz
     copy_artifact "${WORK_DIR}/zephyr/benchmark/zephyr" guest/ivshmem/benchmark/zephyr/zephyr.bin
     copy_artifact "${ZEPHYR_BENCHMARK_DTB}" guest/ivshmem/benchmark/zephyr/zephyr.dtb
 
+    module_sha=$(sha256sum "${LINUX_MODULE}" | awk '{print $1}')
     manifest="${STAGE_DIR}/manifest.toml"
     cat >"${manifest}" <<EOF
 schema_version = 1
+artifact_set = "${PACKAGE_MODE}"
 platform = "orangepi-5-plus"
 arch = "aarch64"
-linux_release = "${LINUX_RELEASE}"
+benchmark_kind = "linux-zephyr-ivshmem-roundtrip"
+benchmark_prepared = true
 benchmark_iterations = 100
+benchmark_linux_kernel = "/guest/ivshmem/benchmark/linux/Image"
+benchmark_linux_initramfs = "/guest/ivshmem/benchmark/linux/initramfs.cpio.gz"
+benchmark_zephyr_kernel = "/guest/ivshmem/benchmark/zephyr/zephyr.bin"
+benchmark_zephyr_dtb = "/guest/ivshmem/benchmark/zephyr/zephyr.dtb"
+linux_release = "${LINUX_RELEASE}"
+linux_module_sha256 = "${module_sha}"
 tgosimages_commit = "${TGOSIMAGES_COMMIT}"
+tgoskits_source_mode = "${TGOSKITS_SOURCE_MODE}"
+tgoskits_worktree = "${TGOSKITS_WORKTREE}"
 tgoskits_ref = "${TGOSKITS_REF}"
 tgoskits_commit = "${TGOSKITS_COMMIT}"
 zephyr_image_base = "0x40000000"
 checksums = "SHA256SUMS"
 EOF
-    for path in "${PACKAGE_ARTIFACTS[@]}"; do
+    for input in "${BENCHMARK_TGOSKITS_INPUTS[@]}"; do
+        cat >>"${manifest}" <<EOF
+
+[[tgoskits_sources]]
+path = "${input}"
+sha256 = "$(sha256sum "${TGOSKITS_SRC_DIR}/${input}" | awk '{print $1}')"
+EOF
+    done
+    for artifact in "${PACKAGE_ARTIFACTS[@]}"; do
         cat >>"${manifest}" <<EOF
 
 [[artifacts]]
-path = "${path}"
-sha256 = "$(sha256sum "${STAGE_DIR}/${path}" | awk '{print $1}')"
+path = "${artifact}"
+sha256 = "$(sha256sum "${STAGE_DIR}/${artifact}" | awk '{print $1}')"
 EOF
     done
     (
@@ -736,8 +1040,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-for command in awk basename cargo clang cp dd dirname fdtget fdtput find git grep \
-    install ln make mkdir mktemp mv od readelf realpath rm rust-lld sed sha256sum \
+for command in awk basename cargo cp dd dirname fdtget fdtput find git grep \
+    install ln make mkdir mktemp mv od readelf realpath rm sed sha256sum \
     tar tr; do
     command -v "${command}" >/dev/null 2>&1 || die "Required command not found: ${command}"
 done
@@ -749,11 +1053,23 @@ set_packaging_paths
 TGOSIMAGES_COMMIT=$(git -C "${TGOSIMAGES_ROOT}" rev-parse HEAD)
 prepare_work
 
-build_starry_apps
-build_posix_clients
-build_inits
-build_zephyr
-build_starry
+info "PACKAGE_MODE=${PACKAGE_MODE}"
+info "TGOSKITS_SOURCE_MODE=${TGOSKITS_SOURCE_MODE}"
+info "TGOSKITS_SRC_DIR=${TGOSKITS_SRC_DIR}"
+info "TGOSKITS_COMMIT=${TGOSKITS_COMMIT}"
+info "TGOSKITS_WORKTREE=${TGOSKITS_WORKTREE}"
+info "LINUX_RELEASE=${LINUX_RELEASE}"
+info "OUTPUT_DIR=${OUTPUT_DIR}"
+
+build_linux_c_lib
+if [[ "${PACKAGE_MODE}" == all ]]; then
+    build_ballpick_clients
+    build_ballpick_inits
+    build_zephyr_ballpick
+    build_starry
+fi
+build_zephyr_benchmark
+build_linux_benchmark
 build_module
 build_initramfs
 validate_outputs
