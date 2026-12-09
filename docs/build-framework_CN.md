@@ -66,9 +66,9 @@ Make 适配器必须保留项目选择的编译器，不能根据 `CROSS_COMPILE
 
 ### 全平台任务接入
 
-`platform all` 将七个板级平台和四个 QEMU 架构的组件汇总到一张任务图，只调用一次调度器。平台和架构是分组；Linux、ArceOS、rootfs、IVC、组装等步骤是执行节点。`platform qemu all` 和单平台命令选择对应子图及其依赖，不再先完成一个平台再启动另一个。组件完成后释放预算，后续就绪任务根据当时的空闲预算启动。已启动的 Make/Ninja 不会被动态调整线程数。需要串行时设置 `BUILD_PARALLEL_TASKS=1`。
+`platform all` 将七个板级平台和四个 QEMU 架构的组件汇总到一张任务图，只调用一次调度器。平台和架构是分组；Linux、ArceOS、rootfs、组装等步骤是执行节点。`platform qemu all` 和单平台命令选择对应子图及其依赖，不再先完成一个平台再启动另一个。组件完成后释放预算，后续就绪任务根据当时的空闲预算启动。已启动的 Make/Ninja 不会被动态调整线程数。需要串行时设置 `BUILD_PARALLEL_TASKS=1`。
 
-每个 QEMU 架构的组装依赖本架构全部组件；组装中的 IVC 准备可能修改 Linux/ArceOS 源码，因此不能与这些组件重叠。香橙派 Linux → rootfs 按序使用上游 checkout；IVC 等待 Starry、Zephyr，base image 等待全部产物，finalize 等待 base image。飞腾派、ROC、EVM 的 rootfs 注入是独立组装节点，组件失败后不会注入旧产物；飞腾派注入失败也会返回失败。
+每个 QEMU 架构的组装依赖本架构全部组件。香橙派 Linux → rootfs 按序使用上游 checkout；base image 等待全部产物，finalize 等待 base image。飞腾派、ROC、EVM 的 rootfs 注入是独立组装节点，组件失败后不会注入旧产物；飞腾派注入失败也会返回失败。
 
 节点失败后会停止整张任务图，终止正在运行的节点并取消未启动任务。源码准备和 patch 校验当前仍在各组件内执行，尚未拆为独立节点。`platform clean` 仍按平台顺序清理，各板级 clean 使用同一工作区锁及预算，QEMU clean 保留原工作区入口。图调度器按平台获取工作区锁，不因一个平台的锁等待而阻塞其余平台启动。
 

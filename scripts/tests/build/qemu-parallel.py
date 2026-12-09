@@ -92,14 +92,8 @@ rootfs() {
     fi
 }
 starry() { touch "$BUILD_WORK_DIR/starry.done"; fixture_component starry; }
-ivc() {
-    test -f "$BUILD_WORK_DIR/starry.done"
-    test -f "$BUILD_WORK_DIR/zephyr.done"
-    touch "$BUILD_WORK_DIR/ivc.done"
-    fixture_component ivc
-}
 orangepi_build_base_image() {
-    for component in linux rootfs uboot arceos starry zephyr freertos ivc; do
+    for component in linux rootfs uboot arceos starry zephyr freertos; do
         test -f "$BUILD_WORK_DIR/$component.done"
     done
     touch "$BUILD_WORK_DIR/base.done"

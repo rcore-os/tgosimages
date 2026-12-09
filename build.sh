@@ -35,6 +35,7 @@ usage() {
     printf '%s\n' "  qemu-riscv64         -> scripts/platform/qemu.sh riscv64"
     printf '%s\n' "  qemu-loongarch64     -> scripts/platform/qemu.sh loongarch64"
     printf '%s\n' "  qemu                 -> scripts/platform/qemu.sh all"
+    printf '%s\n' "  qemu-aarch64 ivshmem-mix -> scripts/platform/qemu.sh aarch64 ivshmem-mix (independent producer)"
     printf '%s\n' "  all                  -> build board targets sequentially and QEMU architectures in parallel"
     printf '%s\n' "  clean                -> clean all platform targets"
     printf '%s\n' ""
@@ -67,11 +68,13 @@ usage() {
     printf '%s\n' "  $0 platform qemu-loongarch64 linux # build LoongArch64 linux with default rootfs"
     printf '%s\n' "  $0 platform qemu all              # build all qemu architectures with default rootfs"
     printf '%s\n' "  $0 platform qemu all --rootfs alpine,debian"
+    printf '%s\n' "  $0 platform qemu-aarch64 ivshmem-mix  # build independent producer; no default --rootfs is added"
+    printf '%s\n' "  $0 platform qemu-aarch64 ivshmem-mix --help  # show independent producer help"
     printf '%s\n' "  $0 platform qemu-x86_64 linux --outer-tests none --guest-tests cyclictest"
     printf '%s\n' "  $0 platform qemu-aarch64 all --guest-free-size 512M --outer-free-size 512M"
     printf '%s\n' "      Rootfs test/size options apply to ext4 outer+nested images; BusyBox initramfs gets platform payload only."
     printf '%s\n' "  $0 platform orangepi-5-plus starry"
-    printf '%s\n' "  $0 platform orangepi-5-plus ivc"
+    printf '%s\n' "  $0 platform orangepi-5-plus ivshmem --help"
     printf '%s\n' "  $0 os arceos aarch64-dyn --image-name arceos.bin"
     printf '%s\n' "  $0 os starry orangepi-5-plus"
     printf '%s\n' "  $0 os all <options>"
@@ -295,7 +298,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                         qemu_cmd="${target#qemu-}"
                     fi
                     export QEMU_ARCH="${qemu_cmd}"
-                    if [[ "$qemu_cmd" != "all" ]] && ! has_rootfs_override "${qemu_args[@]}"; then
+                    # The independent ivshmem-mix producer does not accept the generic rootfs defaults.
+                    if [[ "$qemu_cmd" != "all" && "${qemu_args[0]:-}" != "ivshmem-mix" ]] &&
+                       ! has_rootfs_override "${qemu_args[@]}"; then
                         if [[ "$qemu_cmd" == "loongarch64" ]]; then
                             qemu_args+=(--rootfs "busybox,alpine")
                         else

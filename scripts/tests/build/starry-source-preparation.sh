@@ -55,4 +55,16 @@ if starry_prepare_source; then
 fi
 [[ $(<"$STARRY_SRC_DIR/value") == 'user edit' ]]
 
-printf 'PASS: StarryOS ref changes invalidate source and local edits are preserved\n'
+STARRY_CONFIG="$STARRY_DEFAULT_CONFIG"
+STARRY_CONFIG_WAS_SET=0
+starry_select_build_input "$STARRY_SRC_DIR/$STARRY_CONFIG"
+[[ $STARRY_BUILD_PRESET == "$STARRY_DEFAULT_PRESET" ]]
+[[ $STARRY_BUILD_CONFIG == "preset:$STARRY_DEFAULT_PRESET" ]]
+
+STARRY_CONFIG=other.toml
+STARRY_CONFIG_WAS_SET=1
+starry_select_build_input "$STARRY_SRC_DIR/$STARRY_CONFIG"
+[[ -z $STARRY_BUILD_PRESET ]]
+[[ $STARRY_BUILD_CONFIG == "$STARRY_CONFIG" ]]
+
+printf 'PASS: StarryOS source cache behavior and build input selection are correct\n'

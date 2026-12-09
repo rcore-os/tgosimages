@@ -25,9 +25,14 @@ rootfs_spec.loader.exec_module(rootfs_graph)
 def board_graph(name, declaration, args):
     action, *options = args or ['all']
     components = declaration['components']
-    if action not in ['all', 'clean', *components] or action in declaration.get('private', []):
+    explicit = declaration.get('explicit', [])
+    image_inputs = declaration.get('image_inputs', components)
+    actions = ['all', 'clean', *components, *explicit]
+    if action not in actions or action in declaration.get('private', []):
         raise ValueError(f'Unknown command for {name}: {action}')
-    guest_count = rootfs_graph.guest_count() if name == 'orangepi-5-plus' and action != 'clean' else None
+    guest_count = (rootfs_graph.guest_count()
+                   if name == 'orangepi-5-plus' and action != 'clean'
+                   and action not in explicit else None)
     workspace_root = Path(os.environ.get('BUILD_WORKSPACE_ROOT', ROOT / 'build/workspaces')).resolve()
     workspace = workspace_root / name
     workspace.mkdir(parents=True, exist_ok=True)
@@ -35,7 +40,8 @@ def board_graph(name, declaration, args):
         raise ValueError(f'Workspace must not be a symlink: {workspace}')
     for key in ('ARCEOS_SRC_DIR', 'FREERTOS_SRC_DIR', 'FREERTOS_KERNEL_SRC_DIR', 'ZEPHYR_SRC_DIR',
                 'STARRY_SRC_DIR', 'RTTHREAD_SRC_DIR', 'BUSYBOX_SRC_DIR', 'TGOSKITS_SRC_DIR',
-                'ROOTFS_TEST_BUILD_ROOT', 'ORANGEPI_UBOOT_WORKDIR', 'ORANGEPI_BASE_IMAGE', 'IVC_BUILD_DIR'):
+                'ROOTFS_TEST_BUILD_ROOT', 'ORANGEPI_UBOOT_WORKDIR', 'ORANGEPI_BASE_IMAGE',
+                'IVSHMEM_BOARD_BUILD_DIR'):
         if os.environ.get(key) and workspace not in Path(os.environ[key]).resolve().parents:
             raise ValueError(f'Mutable path escapes workspace {name}: {key}')
     cache = Path(os.environ.get('BUILD_CACHE_DIR', ROOT / 'build/.cache')).resolve()
@@ -50,6 +56,12 @@ def board_graph(name, declaration, args):
         graph['tasks'].append(dict(id=f'{name}.clean', command=['bash', str(ROOT / f'scripts/platform/{name}.sh'), 'clean'], env=env))
         return graph
     dependencies = declaration.get('deps', {})
+    if action in explicit:
+        graph['tasks'].append(phase_task(f'{name}.{action}', 'build',
+            ['bash', str(SHELL_LIB / 'platform-node.sh'), name, action, *options],
+            deps=[f'{name}.{dependency}' for dependency in dependencies.get(action, [])],
+            env=env, resources=declaration.get('resources', {}).get(action, [])))
+        return graph
     selected = set(components if action == 'all' else [action])
     # Injection requires an image built from this invocation's Linux inputs.
     if declaration.get('compose'):
@@ -76,7 +88,7 @@ def board_graph(name, declaration, args):
             cache = {
                 'inputs': [base_image, guest_image,
                            *[str(platform_images / component) for component in
-                             ('linux', 'u-boot', 'arceos', 'starry', 'zephyr', 'freertos', 'ivc')],
+                             image_inputs],
                            str(ROOT / 'scripts/platform/orangepi-5-plus.sh'),
                            str(SHELL_LIB / 'rootfs-disk.sh'), str(SHELL_LIB / 'rootfs-compose.sh')],
                 'outputs': [str(ROOT / 'IMAGES/rootfs/orangepi-5-plus.img')],

@@ -273,17 +273,15 @@ make_args=(-C "${KERNEL_BUILD_DIR}" M="${BUILD_SRC_DIR}")
 make_args+=(modules)
 
 if [[ "${BUILD_MODE}" == "legacy-nc" ]]; then
-    info "Building independent uio_ivshmem.ko (no IVC or axvisor.ko)"
+    info "Building independent uio_ivshmem.ko"
 else
-    info "Building independent ivshmem.ko (AArch64 Write-Back; no IVC or axvisor.ko)"
+    info "Building independent ivshmem.ko (AArch64 Write-Back)"
 fi
 build_make "${make_args[@]}"
 
 BUILT_MODULE="${BUILD_SRC_DIR}/${MODULE_FILENAME}"
 [[ -f "${BUILT_MODULE}" && -s "${BUILT_MODULE}" && ! -L "${BUILT_MODULE}" ]] ||
     die "Kbuild did not produce a complete ${MODULE_FILENAME}: ${BUILT_MODULE}"
-[[ ! -e "${BUILD_SRC_DIR}/axvisor.ko" ]] ||
-    die "Unexpected axvisor.ko was produced by the isolated build"
 
 module_sha256=$(sha256_file "${BUILT_MODULE}")
 PUBLISH_TEMP=$(mktemp "${OUTPUT_DIR}/.${MODULE_FILENAME}.publish.XXXXXX") ||

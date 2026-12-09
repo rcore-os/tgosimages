@@ -58,13 +58,13 @@ groups, not nested worker pools. `platform qemu all` and single-board commands
 select the corresponding subgraph and required dependencies. Completed tasks release
 tokens to newly ready tasks; running Make/Ninja processes are not resized.
 Composition depends on every component of its architecture, including before
-IVC preparation modifies Linux/ArceOS sources. Failed dependencies block their
-descendants while independent tasks continue. Set `BUILD_PARALLEL_TASKS=1` to
-serialize. Source preparation and patch validation remain inside component
-tasks. Orange Pi rootfs follows Linux because they share an upstream checkout;
-IVC follows Starry/Zephyr, base-image creation follows all payloads, and final
-composition follows the base image. Phytium Pi, ROC and EVM rootfs injection is a
-separate dependent node; injection failure now fails Phytium Pi as well.
+source preparation. Failed dependencies block their descendants while
+independent tasks continue. Set `BUILD_PARALLEL_TASKS=1` to serialize. Source
+preparation and patch validation remain inside component tasks. Orange Pi rootfs
+follows Linux because they share an upstream checkout; base-image creation
+follows all payloads, and final composition follows the base image. Phytium Pi,
+ROC and EVM rootfs injection is a separate dependent node; injection failure now
+fails Phytium Pi as well.
 `platform clean` still cleans platforms sequentially, taking the same workspace
 locks. QEMU clean retains its workspace launcher.
 

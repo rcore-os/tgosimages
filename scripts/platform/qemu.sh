@@ -43,10 +43,6 @@ LINUX_REPO_URL="https://github.com/torvalds/linux.git"
 LINUX_REF="${LINUX_REF:-74fe02ce122a6103f207d29fafc8b3a53de6abaf}"
 LINUX_SRC_DIR="${BUILD_DIR}/qemu_linux"
 LINUX_PATCH_DIR="${ROOT_DIR}/patches/qemu"
-AXVISOR_TOOLS_REPO_URL="${AXVISOR_TOOLS_REPO_URL:-https://github.com/arceos-hypervisor/axvisor-tools.git}"
-AXVISOR_TOOLS_REF="${AXVISOR_TOOLS_REF:-main}"
-AXVISOR_TOOLS_SRC_DIR="${AXVISOR_TOOLS_SRC_DIR:-${BUILD_DIR}/axvisor-tools}"
-AXVISOR_TOOLS_SKIP_CHECKOUT="${AXVISOR_TOOLS_SKIP_CHECKOUT:-0}"
 ROOTFS_BUILDERS=()
 BUILD_ARGS=()
 ROOTFS_BUILD_ARGS=()
@@ -82,6 +78,9 @@ usage() {
     printf 'OS Targets:\n'
     printf '  linux                             Build the Linux OS\n'
     printf '  arceos                            Build the ArceOS OS\n'
+    if [[ -z "${usage_arch}" || "${usage_arch}" == "aarch64" ]]; then
+        printf '  ivshmem-mix                       Build the aarch64 IVSHMEM mixed-guest assets\n'
+    fi
     printf '  zephyr                            Build the Zephyr guest image (aarch64 only)\n'
     printf '  freertos                          Build the FreeRTOS guest image (aarch64 only)\n'
     printf '  all                               Build all OS targets (default)\n'
@@ -104,7 +103,6 @@ usage() {
     printf '  * Guest paths are zero-based: /guest/rootfs-<arch>-<type>-0.img through -(count-1).img.\n'
     printf '  * Platform payload is added only to the outer image.\n'
     printf '  * BusyBox initramfs receives platform payload only; nested images and guest tests are excluded.\n'
-    printf '  * qemu-aarch64 Alpine outer and nested guest rootfs receive axvisor.ko (IVC + IVSHMEM) and ivc-subscribe; UIO is built into Linux.\n'
     printf '  * Generated rootfs artifacts are stored directly under IMAGES/rootfs.\n'
     printf '\n'
     printf 'Examples:\n'
@@ -121,9 +119,13 @@ usage() {
                 printf '  ./build.sh platform qemu-%s all --rootfs busybox,alpine,debian\n' "${usage_arch}"
             fi
             printf '  ./build.sh platform qemu-%s linux --guest-tests cyclictest --outer-free-size 512M\n' "${usage_arch}"
+            if [[ "${usage_arch}" == "aarch64" ]]; then
+                printf '  scripts/qemu.sh aarch64 ivshmem-mix [options]\n'
+            fi
         fi
     else
         printf '  scripts/qemu.sh aarch64 linux     # Build ARM64 Linux\n'
+        printf '  scripts/qemu.sh aarch64 ivshmem-mix [options]\n'
         printf '  scripts/qemu.sh x86_64 arceos     # Build x86_64 ArceOS\n'
         printf '  scripts/qemu.sh loongarch64 linux # Build LoongArch64 Linux\n'
         printf '  scripts/qemu.sh aarch64 all --rootfs busybox,alpine,debian\n'
@@ -199,7 +201,7 @@ linux() {
                 --enable VIRTIO_MMIO_CMDLINE_DEVICES
             case "${ARCH}" in
                 aarch64)
-                    # Enable UIO and PCI/MSI-X support for axvisor.ko.
+                    # Enable UIO and PCI/MSI-X support for IVSHMEM and general PCI guests.
                     scripts/config --file .config \
                         --enable UIO \
                         --enable PCI \
@@ -290,176 +292,6 @@ arceos() {
     bash "${SCRIPT_DIR}/../os/arceos.sh" "$platform" --images-dir "${arceos_images_dir}" --image-name "arceos-qemu" "$@"
 }
 
-qemu_ivc_arceos_config() {
-    local package="$1"
-    local config_dir="${BUILD_DIR}/qemu-${ARCH}-ivc"
-    local config_path="${config_dir}/${package}.toml"
-
-    mkdir -p "${config_dir}"
-    cat > "${config_path}" <<'EOF'
-features = ["arceos"]
-log = "Warn"
-EOF
-    printf '%s\n' "${config_path}"
-}
-
-qemu_ivc_require_file() {
-    local path="$1"
-    local description="$2"
-
-    [[ -f "${path}" ]] || die "Missing ${description}: ${path}"
-}
-
-qemu_ivc_build_arceos_guest() {
-    local package="$1"
-    local image_name="$2"
-    local arceos_images_dir="${PLATFORM_IMAGES_DIR}/arceos"
-    local image_path="${arceos_images_dir}/${image_name}"
-    local config_path
-
-    [[ "${ARCH}" == "aarch64" ]] || die "Axvisor IVC payload is currently only supported for qemu aarch64"
-    if [[ -f "${image_path}" ]]; then
-        info "Using existing Axvisor IVC ArceOS guest image: ${image_path}"
-        return 0
-    fi
-
-    info "Building Axvisor IVC ArceOS guest: ${package} -> ${image_path}"
-    config_path="$(qemu_ivc_arceos_config "${package}")"
-    bash "${SCRIPT_DIR}/../os/arceos.sh" \
-        aarch64-dyn \
-        --images-dir "${arceos_images_dir}" \
-        --image-name "${image_name}" \
-        --package "${package}" \
-        --target aarch64-unknown-none-softfloat \
-        --config "${config_path}"
-
-    qemu_ivc_require_file "${image_path}" "Axvisor IVC ArceOS guest image (${package})"
-}
-
-qemu_ivc_ensure_linux_guest() {
-    local linux_image="${PLATFORM_IMAGES_DIR}/linux/linux-qemu"
-    local reusable=0
-    local config setting kernel_image
-    local required_settings=()
-
-    case "${ARCH}" in
-        aarch64)
-            kernel_image="${LINUX_SRC_DIR}/arch/arm64/boot/Image"
-            required_settings=(CONFIG_ARM64=y CONFIG_MODULES=y CONFIG_UIO=y
-                CONFIG_PCI=y CONFIG_PCI_MSI=y CONFIG_ARM_GIC_V3_ITS=y)
-            ;;
-        *)
-            die "Axvisor IVC Linux guest is currently only supported for qemu aarch64"
-            ;;
-    esac
-    # An image alone is insufficient: axvisor.ko needs a matching configured
-    # build tree. Rebuild incompatible caches rather than changing config
-    # underneath an already published kernel image.
-    if [[ -s "${linux_image}" && -s "${LINUX_SRC_DIR}/Makefile" &&
-          -s "${LINUX_SRC_DIR}/Module.symvers" ]] &&
-        cmp -s "${linux_image}" "${kernel_image}"; then
-        reusable=1
-        for config in .config include/config/auto.conf; do
-            for setting in "${required_settings[@]}"; do
-                if ! grep -qxF "${setting}" "${LINUX_SRC_DIR}/${config}" 2>/dev/null; then
-                    reusable=0
-                    break 2
-                fi
-            done
-        done
-    fi
-    if [[ "${reusable}" == "1" ]]; then
-        info "Using existing qemu aarch64 Linux guest image: ${linux_image}"
-        return 0
-    fi
-
-    info "Building qemu aarch64 Linux guest: cached image/build tree is missing, mismatched, or lacks required IVC/UIO configuration"
-    linux
-}
-
-qemu_ivc_build_linux_tools() {
-    local overlay_dir="$1"
-    local module="${AXVISOR_TOOLS_SRC_DIR}/axvisor.ko"
-    local subscriber="${AXVISOR_TOOLS_SRC_DIR}/build/demo/subscribe"
-    local cross_compile="${AARCH64_CROSS_COMPILE:-aarch64-linux-gnu-}"
-
-    if [[ "${AXVISOR_TOOLS_SKIP_CHECKOUT}" == "1" ]]; then
-        [[ -d "${AXVISOR_TOOLS_SRC_DIR}" ]] || die "AXVISOR_TOOLS_SRC_DIR does not exist: ${AXVISOR_TOOLS_SRC_DIR}"
-        info "Using existing axvisor-tools source tree without checkout: ${AXVISOR_TOOLS_SRC_DIR}"
-    else
-        clone_repository "${AXVISOR_TOOLS_REPO_URL}" "${AXVISOR_TOOLS_SRC_DIR}"
-        # Update the requested ref before checkout.
-        git -C "${AXVISOR_TOOLS_SRC_DIR}" fetch origin "${AXVISOR_TOOLS_REF}" || return 1
-        prepare_patched_source "${AXVISOR_TOOLS_SRC_DIR}" FETCH_HEAD /nonexistent-tgos-patches || return 1
-    fi
-    [[ -f "${AXVISOR_TOOLS_SRC_DIR}/Kbuild" ]] || die "axvisor-tools must provide a top-level Kbuild for the unified axvisor.ko"
-
-    info "Building unified Axvisor IVC/IVSHMEM Linux kernel module"
-    # Use Kbuild clean, not the tools' top-level clean (which also removes
-    # userspace demos). UIO symbols come from the guest kernel's Module.symvers.
-    build_make -C "${LINUX_SRC_DIR}" \
-        ARCH=arm64 \
-        CROSS_COMPILE="${cross_compile}" \
-        M="${AXVISOR_TOOLS_SRC_DIR}" \
-        clean || return 1
-    build_make -C "${AXVISOR_TOOLS_SRC_DIR}" \
-        ARCH=arm64 \
-        CROSS_COMPILE="${cross_compile}" \
-        KDIR="${LINUX_SRC_DIR}" \
-        kernel_module || return 1
-    [[ -s "${module}" ]] || die "Unified axvisor.ko was not produced: ${module}"
-
-    ensure_musl_toolchain aarch64
-    info "Building Axvisor IVC Linux subscriber demo"
-    build_make -C "${AXVISOR_TOOLS_SRC_DIR}" \
-        ARCH=arm64 \
-        CROSS="${AARCH64_MUSL_CROSS:-aarch64-linux-musl-}" \
-        demo || return 1
-    [[ -s "${subscriber}" ]] || die "Linux IVC subscriber demo was not produced: ${subscriber}"
-
-    mkdir -p "${overlay_dir}/root"
-    cp -f "${module}" "${overlay_dir}/root/axvisor.ko"
-    cp -f "${subscriber}" "${overlay_dir}/root/ivc-subscribe"
-    chmod 0755 "${overlay_dir}/root/ivc-subscribe"
-
-    qemu_ivc_require_file "${overlay_dir}/root/axvisor.ko" "rootfs overlay axvisor kernel module"
-    qemu_ivc_require_file "${overlay_dir}/root/ivc-subscribe" "rootfs overlay Linux IVC subscriber demo"
-}
-
-qemu_ivc_validate_payloads() {
-    local overlay_dir="$1"
-
-    qemu_ivc_require_file "${PLATFORM_IMAGES_DIR}/arceos/arceos-ivc-publisher.bin" "Axvisor IVC ArceOS publisher image"
-    qemu_ivc_require_file "${PLATFORM_IMAGES_DIR}/arceos/arceos-ivc-subscriber.bin" "Axvisor IVC ArceOS subscriber image"
-    qemu_ivc_require_file "${overlay_dir}/root/axvisor.ko" "Axvisor IVC Linux kernel module overlay"
-    qemu_ivc_require_file "${overlay_dir}/root/ivc-subscribe" "Axvisor IVC Linux subscriber overlay"
-    success "Axvisor IVC rootfs payloads are ready"
-}
-
-qemu_ivc_validate_staged_payloads() {
-    local stage_dir="$1"
-    local overlay_dir="$2"
-
-    qemu_ivc_require_file "${stage_dir}/guest/arceos/arceos-ivc-publisher.bin" "staged Axvisor IVC ArceOS publisher image"
-    qemu_ivc_require_file "${stage_dir}/guest/arceos/arceos-ivc-subscriber.bin" "staged Axvisor IVC ArceOS subscriber image"
-    qemu_ivc_require_file "${overlay_dir}/root/axvisor.ko" "staged Axvisor IVC Linux kernel module overlay"
-    qemu_ivc_require_file "${overlay_dir}/root/ivc-subscribe" "staged Axvisor IVC Linux subscriber overlay"
-}
-
-qemu_prepare_ivc_payloads() {
-    local overlay_dir="${BUILD_DIR}/qemu-${ARCH}-ivc-rootfs-overlay"
-
-    [[ "${ARCH}" == "aarch64" ]] || return 0
-
-    qemu_ivc_ensure_linux_guest
-
-    rm -rf "${overlay_dir}"
-    qemu_ivc_build_arceos_guest "arceos-ivc-publisher" "arceos-ivc-publisher.bin"
-    qemu_ivc_build_arceos_guest "arceos-ivc-subscriber" "arceos-ivc-subscriber.bin"
-    qemu_ivc_build_linux_tools "${overlay_dir}"
-    qemu_ivc_validate_payloads "${overlay_dir}"
-}
-
 zephyr() {
     local zephyr_images_dir="${PLATFORM_IMAGES_DIR}/zephyr"
 
@@ -483,6 +315,12 @@ freertos() {
         bash "${SCRIPT_DIR}/../os/freertos.sh" qemu-aarch64 clean --images-dir "${freertos_images_dir}" --image-name "freertos-qemu"
         rm -rf "${freertos_images_dir}" || true
     fi
+}
+
+ivshmem_mix() {
+    [[ "${ARCH}" == "aarch64" ]] ||
+        die "IVSHMEM mixed-guest assets are currently only supported for qemu aarch64"
+    bash "${ROOT_DIR}/scripts/apps/ivshmem-qemu-mix.sh" "$@"
 }
 
 qemu_rootfs_clean_outputs() {
@@ -697,46 +535,14 @@ qemu_has_help_arg() {
 }
 
 # Operate only on QEMU's private composed output; publication remains atomic.
-qemu_ivc_inject_nested_payloads() (
-    local image=$1 overlay=$2 outer_reserve
-    local stage count index member guest_image guest_free source_path destination_path
-    outer_reserve=$(rootfs_parse_size_bytes "$3") || return 1
-    _rootfs_validate_guest_image_set "$image" "rootfs-${ARCH}-alpine.img" || return 1
-    count=$(_rootfs_guest_count) || return 1
-    stage=$(mktemp -d "${BUILD_DIR}/qemu-${ARCH}-ivc-guests.XXXXXX") || return 1
-    trap 'rm -rf -- "$stage"' EXIT
-    mkdir -p "$stage/guest" "$stage/empty-overlay" || return 1
-    for ((index = 0; index < count; index++)); do
-        member=$(_rootfs_guest_image_name "rootfs-${ARCH}-alpine.img" "$index") || return 1
-        guest_image="$stage/$member"
-        source_path=$(_rootfs_debugfs_quote "/guest/$member") || return 1
-        destination_path=$(_rootfs_debugfs_quote "$guest_image") || return 1
-        _rootfs_run_tool 0 debugfs -R "dump $source_path $destination_path" "$image" || return 1
-        [[ -s "$guest_image" ]] || return 1
-        # Preserve the reserve and existing test payloads of each independent guest.
-        guest_free=$(rootfs_ext4_free_bytes "$guest_image") || return 1
-        # Earlier injections can advance the private overlay's access timestamps.
-        _rootfs_builder_normalize_overlay_seconds "$overlay" || return 1
-        rootfs_compose_guest_tests_atomic "$guest_image" "$overlay" "$guest_free" || return 1
-        mv -- "$guest_image" "$stage/guest/$member" || return 1
-        chmod 0644 "$stage/guest/$member" || return 1
-    done
-    _rootfs_builder_normalize_overlay_seconds "$stage/guest" || return 1
-    _rootfs_finish_outer_in_place "$image" "$stage/guest" "$stage/empty-overlay" "$outer_reserve" || return 1
-    _rootfs_compact_in_place "$image" "$outer_reserve" || return 1
-)
-
 qemu_rootfs_inject_platform_dir() (
     local guest_dir="${PLATFORM_IMAGES_DIR}"
     local stage_dir
     local rootfs_dir="${ROOT_DIR}/IMAGES/rootfs"
     local source_rootfs_dir
     local composed_rootfs_dir=""
-    local ivc_overlay_dir="${BUILD_DIR}/qemu-${ARCH}-ivc-rootfs-overlay"
     local rootfs_builder
-    local has_aarch64_alpine=0
     local empty_overlay_dir
-    local alpine_stage_dir=""
     local builder_guest_dir
     local protected_basename
     local outer_image
@@ -751,16 +557,9 @@ qemu_rootfs_inject_platform_dir() (
         return 1
     fi
     rootfs_dir=$composed_rootfs_dir
-    trap '[[ -z "${stage_dir:-}" ]] || rm -rf "${stage_dir}"; [[ -z "${alpine_stage_dir:-}" ]] || rm -rf "${alpine_stage_dir}"; [[ -z "${composed_rootfs_dir:-}" ]] || rm -rf "${composed_rootfs_dir}"' EXIT
+    trap '[[ -z "${stage_dir:-}" ]] || rm -rf "${stage_dir}"; [[ -z "${composed_rootfs_dir:-}" ]] || rm -rf "${composed_rootfs_dir}"' EXIT
 
-    for rootfs_builder in "${ROOTFS_BUILDERS[@]}"; do
-        if [[ "${ARCH}" == "aarch64" && "${rootfs_builder}" == "alpine" ]]; then
-            has_aarch64_alpine=1
-            break
-        fi
-    done
-
-    if [[ ! -d "${guest_dir}" && "${has_aarch64_alpine}" -ne 1 ]]; then
+    if [[ ! -d "${guest_dir}" ]]; then
         warn "No guest payload was produced for qemu ${ARCH}, skipping rootfs injection"
         return 0
     fi
@@ -768,73 +567,38 @@ qemu_rootfs_inject_platform_dir() (
     stage_dir="$(mktemp -d "${BUILD_DIR}/qemu-rootfs-${ARCH}.XXXXXX")"
     empty_overlay_dir="${stage_dir}/empty-overlay"
     mkdir -p "${empty_overlay_dir}"
-    if [[ -d "${guest_dir}" ]]; then
-        rootfs_stage_guest_tree "${stage_dir}" "${guest_dir}"
-    else
-        mkdir -p "${stage_dir}/guest"
-    fi
+    rootfs_stage_guest_tree "${stage_dir}" "${guest_dir}"
     # QEMU owns this staging copy. Build outputs commonly carry nanosecond
     # timestamps, while the verified debugfs injector intentionally accepts
     # only whole-second metadata. Normalize the private copy, not IMAGES/.
     _rootfs_builder_normalize_overlay_seconds "${stage_dir}" || return 1
 
-    if [[ "${has_aarch64_alpine}" -eq 1 ]]; then
-        qemu_prepare_ivc_payloads
-        alpine_stage_dir="$(mktemp -d "${BUILD_DIR}/qemu-rootfs-${ARCH}-alpine.XXXXXX")"
-        rootfs_stage_guest_tree "${alpine_stage_dir}" "${guest_dir}"
-        qemu_ivc_validate_staged_payloads "${alpine_stage_dir}" "${ivc_overlay_dir}"
-        _rootfs_builder_normalize_overlay_seconds "${alpine_stage_dir}" || return 1
-        _rootfs_builder_normalize_overlay_seconds "${ivc_overlay_dir}" || return 1
-    fi
-
     # Reject every protected nested-image basename before touching any output.
     for rootfs_builder in "${ROOTFS_BUILDERS[@]}"; do
         protected_basename="rootfs-${ARCH}-${rootfs_builder}.img"
         _rootfs_validate_protected_outer_path "${stage_dir}/guest" "${empty_overlay_dir}" "$protected_basename" || return 1
-        if [[ -n ${alpine_stage_dir} ]]; then
-            _rootfs_validate_protected_outer_path "${alpine_stage_dir}/guest" "${empty_overlay_dir}" "$protected_basename" || return 1
-        fi
     done
 
     for rootfs_builder in "${ROOTFS_BUILDERS[@]}"; do
         protected_basename="rootfs-${ARCH}-${rootfs_builder}.img"
         outer_image="${rootfs_dir}/${protected_basename}"
         builder_guest_dir="${stage_dir}/guest"
-        if [[ "${ARCH}" == "aarch64" && "${rootfs_builder}" == "alpine" ]]; then
-            builder_guest_dir="${alpine_stage_dir}/guest"
-        fi
+        _rootfs_builder_normalize_overlay_seconds "${builder_guest_dir}" || return 1
         case "${rootfs_builder}" in
             busybox)
-                _rootfs_builder_normalize_overlay_seconds "${builder_guest_dir}" || return 1
                 rootfs_inject_guest_stage "${rootfs_dir}/initramfs-${ARCH}-busybox.cpio.gz" "${builder_guest_dir}" || return 1
                 # Reading the staging tree while repacking cpio can advance
                 # atime with nanosecond precision. Normalize this private copy
                 # again before the strict ext4 payload validation.
                 _rootfs_builder_normalize_overlay_seconds "${builder_guest_dir}" || return 1
-                rootfs_inject_outer_payload_atomic "${outer_image}" "${builder_guest_dir}" \
-                    "${empty_overlay_dir}" "${protected_basename}" "${outer_reserve}" || return 1
                 ;;
-            alpine)
-                _rootfs_builder_normalize_overlay_seconds "${builder_guest_dir}" || return 1
-                if [[ "${ARCH}" == "aarch64" ]]; then
-                    _rootfs_builder_normalize_overlay_seconds "${ivc_overlay_dir}" || return 1
-                    rootfs_inject_outer_payload_atomic "${outer_image}" "${builder_guest_dir}" \
-                        "${ivc_overlay_dir}" "${protected_basename}" "${outer_reserve}" || return 1
-                    qemu_ivc_inject_nested_payloads "${outer_image}" "${ivc_overlay_dir}" "${outer_reserve}" || return 1
-                else
-                    rootfs_inject_outer_payload_atomic "${outer_image}" "${builder_guest_dir}" \
-                        "${empty_overlay_dir}" "${protected_basename}" "${outer_reserve}" || return 1
-                fi
-                ;;
-            debian)
-                _rootfs_builder_normalize_overlay_seconds "${builder_guest_dir}" || return 1
-                rootfs_inject_outer_payload_atomic "${outer_image}" "${builder_guest_dir}" \
-                    "${empty_overlay_dir}" "${protected_basename}" "${outer_reserve}" || return 1
-                ;;
+            alpine|debian) ;;
             *)
                 die "Unsupported rootfs builder: ${rootfs_builder} (supported: busybox, alpine, debian)"
                 ;;
         esac
+        rootfs_inject_outer_payload_atomic "${outer_image}" "${builder_guest_dir}" \
+            "${empty_overlay_dir}" "${protected_basename}" "${outer_reserve}" || return 1
         _rootfs_validate_guest_image_set "$outer_image" "$protected_basename" || return 1
         success "Root filesystem injection completed: ${rootfs_builder}"
     done
@@ -843,7 +607,6 @@ qemu_rootfs_inject_platform_dir() (
 
     trap - EXIT
     rm -rf "${stage_dir}"
-    [[ -z "${alpine_stage_dir}" ]] || rm -rf "${alpine_stage_dir}"
     [[ -z "${composed_rootfs_dir}" ]] || rm -rf "${composed_rootfs_dir}"
 )
 
@@ -926,6 +689,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
             fi
             OS="$1"
             shift 1 || true
+            if [[ "${OS}" == "ivshmem-mix" ]]; then
+                ivshmem_mix "$@"
+                exit $?
+            fi
             qemu_rootfs_parse_args "$@"
             if qemu_has_help_arg "${BUILD_ARGS[@]}"; then
                 QEMU_ARCH="${ARCH}" usage
@@ -968,7 +735,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                     qemu_rootfs_clean_outputs
                     ;;
                 *)
-                    die "Unknown os: ${OS} (supported: linux, arceos, zephyr, freertos, all)"
+                    die "Unknown os: ${OS} (supported: linux, arceos, ivshmem-mix, zephyr, freertos, all)"
                     ;;
             esac
             ;;

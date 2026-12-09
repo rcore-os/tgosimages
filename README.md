@@ -233,11 +233,6 @@ not leak into the nested image. There is deliberately no generated
 `run-all.sh`: selecting tests packages their assets but does not choose a test
 order or run them automatically.
 
-For QEMU AArch64 Alpine, `qemu_ivc_inject_nested_payloads()` also installs the
-matching `/root/axvisor.ko` (IVC + IVSHMEM) and `/root/ivc-subscribe` into every
-existing nested guest image. Other guest tests and their free-space reserves are
-preserved; no dedicated IVC rootfs is created, and the module is not loaded automatically.
-
 The defaults are:
 
 | Image scope | BusyBox | Alpine | Debian |
@@ -405,8 +400,18 @@ Artifacts are collected under `IMAGES/`. Common locations include:
 | `IMAGES/<platform>/arceos` | ArceOS artifacts for a hardware platform |
 | `IMAGES/orangepi/starry/orangepi-5-plus` | StarryOS kernel for `/guest/starry/orangepi-5-plus` |
 | `IMAGES/orangepi-5-plus-starry` | Standalone StarryOS release staging (image, manifest, and SHA256) |
+| `IMAGES/orangepi/ivshmem` | Orange Pi board guest package for BallPick and the Linux/Zephyr IVSHMEM benchmark |
+| `IMAGES/qemu-aarch64/ivshmem-mix` | QEMU AArch64 mixed-guest IVSHMEM payloads |
 | `IMAGES/rootfs/rootfs-aarch64-orangepi-jammy.img` | Orange Pi Jammy guest rootfs with the three benchmarks |
 | `IMAGES/rootfs/orangepi-5-plus.img` | Flashable Ubuntu Jammy minimal image with a same-origin nested guest rootfs |
+
+The current board IVSHMEM input is `IMAGES/orangepi/ivshmem`, while the existing
+`robot-dual` package remains available in Orange Pi output. Use the dedicated
+board and QEMU IVSHMEM builders described in
+[scripts/apps/README.md](scripts/apps/README.md);
+their platform entries are `./build.sh platform orangepi-5-plus ivshmem` and
+`./build.sh platform qemu-aarch64 ivshmem-mix`.
+Release builds should start from a clean `IMAGES/` tree and output directory.
 
 ### Orange Pi 5 Plus Linux image
 
@@ -428,8 +433,11 @@ Build every Orange Pi payload and the final flashable image with:
 ./build.sh platform orangepi-5-plus all
 ```
 
-`all` builds Linux, U-Boot, ArceOS, StarryOS, Zephyr, FreeRTOS, the AXIVC payloads,
-and the benchmark guest rootfs before publishing `IMAGES/rootfs/orangepi-5-plus.img`.
+`all` builds Linux, U-Boot, ArceOS, StarryOS, Zephyr, FreeRTOS, and the benchmark
+guest rootfs before publishing `IMAGES/rootfs/orangepi-5-plus.img`. The ordinary
+`all` flow leaves reusable board IVSHMEM inputs to the dedicated builder
+described in
+[scripts/apps/README.md](scripts/apps/README.md).
 Individual build commands do not publish that image. The final Ubuntu Jammy minimal
 root filesystem contains all platform payloads under `/guest` and the nested rootfs:
 
@@ -447,7 +455,8 @@ the three statically linked AArch64 workloads before final image composition. Th
 nested and outer filesystems reserve 256 MiB each by default. The build requires
 `lz4`, `mke2fs`, `sfdisk`, `python3`, `debugfs`, `dumpe2fs`, `e2fsck`, and
 `resize2fs`, but does not require loop mounts for image composition. It packages the
-workloads without running them. Validate a completed image with:
+workloads without running them and does not rewrite existing module indexes.
+Validate a completed image with:
 
 ```bash
 bash scripts/tests/platform/orangepi-nested-content.sh \
@@ -522,13 +531,51 @@ images are published separately, including
 ```bash
 ./build.sh release pack
 
-# Or call the script directly
+# Or call the script directly with the image root or one platform directory
 scripts/tools/pack.sh --in_dir IMAGES --out_dir release
+scripts/tools/pack.sh --per-file --in_dir IMAGE --out_dir release
 ```
+
+In both default and `--per-file` modes, the packer applies ordinary archiving to
+the current input. It preserves the current tree and relative paths; it does not
+filter legacy-looking members, rewrite initramfs contents, inspect
+Starry/Zephyr cache markers, or refresh module indexes.
+
+For a release build, populate a clean `IMAGES/` tree and use a dedicated empty
+output directory. `pack.sh` does not clean the input or output directories, so
+their contents determine the release archives.
+
+Consequently, `orangepi.tar.xz` reflects the current `IMAGES/orangepi` tree. A
+current board build provides top-level `ivshmem/{benchmark,ballpick}`,
+`ivshmem/manifest.toml`, and `ivshmem/SHA256SUMS`; the retained `robot-dual`
+package is included when present. QEMU archives likewise include the current
+`arceos-ivshmem-*` and `ivshmem-mix` artifacts without special filtering.
+
+The reusable board and QEMU payload builders accept explicit `--tgoskits-src` and
+`--tgoskits-ref` options to pin an already prepared checkout or a mainline commit.
+The official TGOSKits default `dev` branch already contains the applications and
+configurations used by both flows. The board builder publishes the guest tree to
+`IMAGES/orangepi/ivshmem/` and places its standalone archive in the build
+workspace by default. For example:
+
+```bash
+./scripts/apps/ivshmem-board-artifacts.sh \
+  --tgoskits-ref <mainline-commit> \
+  --linux-kdir <matching-linux-kdir> \
+  --busybox <aarch64-busybox> \
+  --output-dir IMAGES/orangepi/ivshmem \
+  --archive /tmp/tgos-images-ivshmem.tar.gz
+```
+
+The standalone archive has an `ivshmem/` root. After extraction, enter
+`ivshmem/` and run `sha256sum -c SHA256SUMS`; checksum paths are relative members
+such as `benchmark/...`, `ballpick/...`, and `manifest.toml`.
 
 ### Publish to GitHub Release
 
 `--pack IMAGES,release` means packaging artifacts from `IMAGES/` first, then publishing the files generated under `release/`.
+Packaging alone never publishes or continuously overwrites an existing release;
+the command below is a separate, explicit publication action.
 
 ```bash
 ./build.sh release github \

@@ -24,6 +24,11 @@ STARRY_IMAGES_DIR="${ROOT_DIR}/IMAGES/starry"
 STARRY_RELEASE_IMAGES_DIR="${ROOT_DIR}/IMAGES/orangepi-5-plus-starry"
 STARRY_IMAGE_NAME="orangepi-5-plus"
 STARRY_CONFIG="os/StarryOS/configs/board/orangepi-5-plus.toml"
+STARRY_DEFAULT_CONFIG="${STARRY_CONFIG}"
+STARRY_DEFAULT_PRESET="orangepi-5-plus"
+STARRY_CONFIG_WAS_SET=0
+STARRY_BUILD_CONFIG=""
+STARRY_BUILD_PRESET=""
 STARRY_LOG="${STARRY_LOG:-}"
 STARRY_ARGS=()
 STARRY_TEMP_CONFIG=""
@@ -46,7 +51,9 @@ Options:
   --source-mode <managed|local>
                                Prepare the checkout, or use local source exactly
   --target-dir <dir>           Cargo target directory (local mode uses <build>/starry-local-target)
-  --config <path>              config path relative to tgoskits
+  --config <path>              config path relative to tgoskits; if omitted, use the
+                               legacy board config when present, otherwise the built-in
+                               orangepi-5-plus preset
   --images-dir <dir>           guest-layout output directory
   --release-images-dir <dir>   independent release staging directory
   --image-name <name>          output image name
@@ -82,6 +89,7 @@ starry_parse_args() {
                 ;;
             --config|-c)
                 STARRY_CONFIG="$2"
+                STARRY_CONFIG_WAS_SET=1
                 shift 2
                 ;;
             --images-dir)
@@ -130,8 +138,34 @@ source_repository = "${STARRY_REPO_URL}"
 source_ref = "${STARRY_REF}"
 source_commit = "${source_commit}"
 source_dirty = $([[ "${source_worktree}" == "dirty" ]] && printf true || printf false)
-build_config = "${STARRY_CONFIG}"
+source_mode = "${STARRY_SOURCE_MODE}"
+build_config = "${STARRY_BUILD_CONFIG}"
+build_preset = "${STARRY_BUILD_PRESET}"
+build_log = "${STARRY_LOG}"
 EOF
+}
+
+starry_uses_implicit_default_config() {
+    [[ "${STARRY_CONFIG_WAS_SET}" -eq 0 && "${STARRY_CONFIG}" == "${STARRY_DEFAULT_CONFIG}" ]]
+}
+
+starry_select_build_input() {
+    local config_path="$1"
+
+    STARRY_BUILD_PRESET=""
+    STARRY_BUILD_CONFIG="${STARRY_CONFIG}"
+    if [[ -f "${config_path}" ]]; then
+        info "STARRY_BUILD_CONFIG=${STARRY_BUILD_CONFIG}"
+        return 0
+    fi
+    if starry_uses_implicit_default_config; then
+        STARRY_BUILD_PRESET="${STARRY_DEFAULT_PRESET}"
+        STARRY_BUILD_CONFIG="preset:${STARRY_BUILD_PRESET}"
+        info "Legacy StarryOS config absent; using built-in preset ${STARRY_BUILD_PRESET}"
+        info "STARRY_BUILD_CONFIG=${STARRY_BUILD_CONFIG}"
+        return 0
+    fi
+    die "StarryOS build config not found: ${config_path}"
 }
 
 starry_checkout_source_ref() {
@@ -169,10 +203,16 @@ starry_prepare_source() {
             git -C "${STARRY_SRC_DIR}" remote add origin "${STARRY_REPO_URL}" || return
         fi
         starry_checkout_source_ref || return
-        if [[ "${STARRY_CONFIG}" == "os/StarryOS/configs/board/orangepi-5-plus.toml" ]]; then
+        local checkout_commit
+        checkout_commit=$(git -C "${STARRY_SRC_DIR}" rev-parse --verify 'FETCH_HEAD^{commit}') ||
+            return
+        if [[ "${STARRY_CONFIG}" == "${STARRY_DEFAULT_CONFIG}" ]] &&
+           { [[ "${STARRY_CONFIG_WAS_SET}" -eq 1 ]] ||
+             git -C "${STARRY_SRC_DIR}" cat-file -e \
+                 "${checkout_commit}:${STARRY_CONFIG}" 2>/dev/null; }; then
             patch_dir="${ROOT_DIR}/patches/starry"
         fi
-        prepare_patched_source "${STARRY_SRC_DIR}" FETCH_HEAD "${patch_dir}" || return
+        prepare_patched_source "${STARRY_SRC_DIR}" "${checkout_commit}" "${patch_dir}" || return
     fi
 
     if [[ -n "${STARRY_TARGET_DIR}" ]]; then
@@ -202,6 +242,16 @@ starry_record_source_state() {
 starry_config_for_build() {
     local config_path="$1"
 
+    if [[ -n "${STARRY_BUILD_PRESET}" ]]; then
+        if [[ -z "${STARRY_LOG}" ]]; then
+            return 0
+        fi
+        [[ -n "${STARRY_TEMP_CONFIG}" ]] ||
+            die "Temporary Starry config path is not initialized"
+        printf 'log = "%s"\n' "${STARRY_LOG}" > "${STARRY_TEMP_CONFIG}"
+        printf '%s\n' "${STARRY_TEMP_CONFIG}"
+        return 0
+    fi
     if [[ -z "${STARRY_LOG}" ]]; then
         printf '%s\n' "${STARRY_CONFIG}"
         return 0
@@ -237,10 +287,14 @@ starry_build() {
     starry_record_source_state
 
     config_path="${STARRY_SRC_DIR}/${STARRY_CONFIG}"
-    [[ -f "${config_path}" ]] || die "StarryOS build config not found: ${config_path}"
+    starry_select_build_input "${config_path}"
     if [[ -n $STARRY_LOG ]]; then
         STARRY_TEMP_CONFIG_DIR=$(mktemp -d "${BUILD_DIR}/.tgosimages-starry.XXXXXX")
-        STARRY_TEMP_CONFIG="${STARRY_TEMP_CONFIG_DIR}/$(basename -- "$config_path")"
+        if [[ -n "${STARRY_BUILD_PRESET}" ]]; then
+            STARRY_TEMP_CONFIG="${STARRY_TEMP_CONFIG_DIR}/preset-log.toml"
+        else
+            STARRY_TEMP_CONFIG="${STARRY_TEMP_CONFIG_DIR}/$(basename -- "$config_path")"
+        fi
         trap 'rm -rf -- "$STARRY_TEMP_CONFIG_DIR"' EXIT
     fi
     build_config="$(starry_config_for_build "${config_path}")"
@@ -249,7 +303,15 @@ starry_build() {
     if [[ "${STARRY_SOURCE_MODE}" == "local" ]]; then
         build_cmd+=(--locked)
     fi
-    build_cmd+=(xtask starry build -c "${build_config}")
+    build_cmd+=(xtask starry build)
+    if [[ -n "${STARRY_BUILD_PRESET}" ]]; then
+        build_cmd+=(--preset "${STARRY_BUILD_PRESET}")
+        if [[ -n "${build_config}" ]]; then
+            build_cmd+=(--config "${build_config}")
+        fi
+    else
+        build_cmd+=(-c "${build_config}")
+    fi
     build_cmd+=("${STARRY_ARGS[@]}")
     ensure_musl_toolchain aarch64
     info "Building StarryOS from ${STARRY_REF} at ${STARRY_SOURCE_COMMIT} (${STARRY_SOURCE_WORKTREE})"
@@ -257,6 +319,10 @@ starry_build() {
     (
         cd "${STARRY_SRC_DIR}"
         [[ -z "${STARRY_TARGET_DIR}" ]] || export CARGO_TARGET_DIR="${STARRY_TARGET_DIR}"
+        if [[ "${STARRY_SOURCE_MODE}" == "local" ]] &&
+           { [[ -n "${STARRY_BUILD_PRESET}" ]] || [[ -n "${STARRY_TEMP_CONFIG}" ]]; }; then
+            export AXBUILD_NO_SNAPSHOT=1
+        fi
         "${build_cmd[@]}"
     )
     if [[ -n "${STARRY_LOG}" ]]; then

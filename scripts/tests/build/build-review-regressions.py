@@ -112,7 +112,6 @@ arceos() { :; }
 starry() { :; }
 zephyr() { :; }
 freertos() { :; }
-ivc() { :; }
 orangepi_build_base_image() { printf 'wrongly-built\\n'; }
 finalize_linux_image() { :; }
 all

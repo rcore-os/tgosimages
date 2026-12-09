@@ -336,7 +336,7 @@ orangepi_select_built_image() {
 
 finalize_linux_image() (
     local output platform_stage component
-    local -a components=(linux u-boot arceos starry zephyr freertos ivc)
+    local -a components=(linux u-boot arceos starry zephyr freertos)
     [[ -f $ORANGEPI_BASE_IMAGE ]] || die "Orange Pi base image not found: ${ORANGEPI_BASE_IMAGE}"
     [[ -f $ORANGEPI_GUEST_ROOTFS ]] || die "Orange Pi guest rootfs not found: ${ORANGEPI_GUEST_ROOTFS}"
     mkdir -p "$PLATFORM_ROOTFS_DIR" "${BUILD_DIR}/orangepi-rootfs"
@@ -372,8 +372,8 @@ usage() {
     printf '  arceos                            Build only the ArceOS system\n'
     printf '  starry                            Build only the StarryOS guest image\n'
     printf '  zephyr                            Build only the Zephyr guest image\n'
-    printf '  ivc                               Build AXIVC Starry/Zephyr demo and benchmark payloads\n'
     printf '  freertos                          Build only the FreeRTOS guest image\n'
+    printf '  ivshmem <options>                 Build the canonical IVSHMEM guest artifact package\n'
     printf '  help, -h, --help                  Display this help information\n'
     printf '  clean                             Clean build output artifacts\n'
     printf '\n'
@@ -385,7 +385,7 @@ usage() {
     printf '  scripts/orangepi.sh all           # Build everything\n'
     printf '  scripts/orangepi.sh linux         # Build Linux kernel and DTB\n'
     printf '  scripts/orangepi.sh rootfs        # Build benchmark guest rootfs\n'
-    printf '  scripts/orangepi.sh ivc           # Build AXIVC demo/benchmark payloads\n'
+    printf '  scripts/orangepi.sh ivshmem --help # Show the IVSHMEM package builder options\n'
 }
 
 build_uboot() {
@@ -556,9 +556,9 @@ freertos() {
     fi
 }
 
-ivc() {
-    info "Building AXIVC Starry/Zephyr demo and benchmark payloads"
-    bash "${SCRIPT_DIR}/../apps/ivc-rk3588.sh" "$@"
+ivshmem() {
+    info "Building canonical Orange Pi IVSHMEM guest artifacts"
+    bash "${SCRIPT_DIR}/../apps/ivshmem-board-artifacts.sh" "$@"
 }
 
 all() {
@@ -576,10 +576,9 @@ all() {
     if ((restore_errexit)); then set -e; fi
     if ((parallel_status != 0)); then
         status=1
-        warn "Some Orange Pi platform targets failed; continuing with AXIVC payload build"
+        warn "Some Orange Pi platform targets failed; final image publication is disabled"
     fi
 
-    ivc "$@" || status=1
     if ((status == 0)); then
         orangepi_build_base_image || status=1
     fi
@@ -643,8 +642,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         freertos)
             freertos "$@"
             ;;
-        ivc)
-            ivc "$@"
+        ivshmem)
+            ivshmem "$@"
             ;;
         all)
             all "$@"

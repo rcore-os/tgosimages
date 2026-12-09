@@ -154,8 +154,8 @@ upstream:rootfs
 guest-rootfs:$fixture_archive:$ORANGEPI_GUEST_ROOTFS" \
     "$(cat "$call_log")" 'rootfs stage calls'
 
-# Finalization consumes the explicit all payload set and nothing else.
-for component in u-boot arceos starry zephyr freertos ivc unrelated; do
+# Finalization consumes the ordinary OS payload set and nothing else.
+for component in u-boot arceos starry zephyr freertos unrelated; do
     mkdir -p "$PLATFORM_IMAGES_DIR/$component"
     printf payload >"$PLATFORM_IMAGES_DIR/$component/payload"
 done
@@ -163,14 +163,14 @@ printf uboot >"$PLATFORM_IMAGES_DIR/u-boot/u-boot-orangepi5-spi.bin"
 printf base >"$ORANGEPI_BASE_IMAGE"
 rootfs_compose_disk_guest() {
     local component
-    for component in linux u-boot arceos starry zephyr freertos ivc; do
+    for component in linux u-boot arceos starry zephyr freertos; do
         [[ -d $2/$component ]] || return 1
     done
     [[ ! -e $2/unrelated ]] || return 1
     cp "$1" "$8"
 }
 : >"$call_log"
-run_ok 'finalization stages every all payload and excludes unrelated content' \
+run_ok 'finalization stages ordinary OS payloads and excludes unrelated content' \
     finalize_linux_image
 
 legacy_output="$PLATFORM_ROOTFS_DIR/orangepi-5-plus.img"
@@ -186,12 +186,28 @@ run_ok 'final image clean removes legacy adjacent lock files' orangepi_clean_fin
 linux() { printf 'linux\n' >>"$call_log"; }
 rootfs() { printf 'rootfs\n' >>"$call_log"; }
 run_parallel_functions() { printf 'parallel:%s\n' "$*" >>"$call_log"; }
-ivc() { printf 'ivc\n' >>"$call_log"; }
 orangepi_build_base_image() { printf 'base-image\n' >>"$call_log"; }
 finalize_linux_image() { printf 'finalize\n' >>"$call_log"; }
 run_ok 'all builds every payload before publishing the final image' all
-assert_eq $'linux\nrootfs\nparallel:all uboot arceos starry zephyr freertos --\nivc\nbase-image\nfinalize' \
+assert_eq $'linux\nrootfs\nparallel:all uboot arceos starry zephyr freertos --\nbase-image\nfinalize' \
     "$(cat "$call_log")" 'all build/finalize ordering'
+
+test_ivshmem_forwarding() (
+    bash() {
+        local producer expected
+        producer=$(realpath -m -- "$1") || return 1
+        expected=$(realpath -m -- "$repo_root/scripts/apps/ivshmem-board-artifacts.sh") ||
+            return 1
+        shift
+        [[ $producer == "$expected" ]] || return 1
+        printf '%s\n' "$*" >"$work/ivshmem-args"
+    }
+    ivshmem --benchmark-only --linux-kdir /tmp/kdir --busybox /tmp/busybox \
+        --archive /tmp/ivshmem-benchmark.tar.gz
+    assert_eq '--benchmark-only --linux-kdir /tmp/kdir --busybox /tmp/busybox --archive /tmp/ivshmem-benchmark.tar.gz' \
+        "$(cat "$work/ivshmem-args")" 'ivshmem arguments are forwarded to the canonical producer'
+)
+run_ok 'ivshmem forwards arguments to the canonical producer' test_ivshmem_forwarding
 
 run_fail 'the removed img subcommand is rejected' \
     bash "$repo_root/scripts/platform/orangepi-5-plus.sh" img

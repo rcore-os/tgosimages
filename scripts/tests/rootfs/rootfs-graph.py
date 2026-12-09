@@ -217,6 +217,7 @@ printf '{name}-%s\\n' "$scope" >"$output/{name}-$scope"
             work = Path(temporary)
             declaration = json.loads((ROOT / 'scripts/lib/platform-tasks.json').read_text())[
                 'orangepi-5-plus']
+            self.assertEqual(declaration['explicit'], ['ivshmem'])
             with mock.patch.dict(os.environ, {
                     'BUILD_WORKSPACE_ROOT': str(work / 'workspaces'),
                     'BUILD_CACHE_DIR': str(work / 'cache'),
@@ -254,9 +255,47 @@ printf '{name}-%s\\n' "$scope" >"$output/{name}-$scope"
                 graph = platform_graph.board_graph('orangepi-5-plus', declaration,
                     ['all', '--outer-tests', 'none', '--guest-tests', 'none'])
             tasks = {task['id']: task for task in graph['tasks']}
+            self.assertEqual(set(tasks), {
+                'orangepi-5-plus.linux',
+                'orangepi-5-plus.orangepi_uboot_deb',
+                'orangepi-5-plus.rootfs.base',
+                'orangepi-5-plus.rootfs.orangepi-jammy.overlay.outer',
+                'orangepi-5-plus.rootfs.orangepi-jammy.overlay.guest',
+                'orangepi-5-plus.rootfs',
+                'orangepi-5-plus.uboot',
+                'orangepi-5-plus.arceos',
+                'orangepi-5-plus.starry',
+                'orangepi-5-plus.zephyr',
+                'orangepi-5-plus.freertos',
+                'orangepi-5-plus.orangepi_build_base_image',
+                'orangepi-5-plus.finalize_linux_image',
+            })
             final = tasks['orangepi-5-plus.finalize_linux_image']
             self.assertEqual(final['phase'], 'compose')
             self.assertIn('--output', final['cache_args'])
+            final_inputs = [final['cache_args'][index + 1]
+                            for index, value in enumerate(final['cache_args'])
+                            if value == '--input']
+            self.assertEqual(
+                final_inputs[2:8],
+                [str(ROOT / f'IMAGES/orangepi/{component}')
+                 for component in declaration['image_inputs']],
+            )
+
+            with mock.patch.dict(os.environ, {
+                    'BUILD_WORKSPACE_ROOT': str(work / 'workspaces'),
+                    'BUILD_CACHE_DIR': str(work / 'cache'),
+            }, clear=False):
+                graph = platform_graph.board_graph('orangepi-5-plus', declaration,
+                    ['ivshmem', '--linux-kdir', str(work / 'kdir'),
+                     '--busybox', str(work / 'busybox'), '--benchmark-only'])
+            tasks = {task['id']: task for task in graph['tasks']}
+            self.assertEqual(set(tasks), {'orangepi-5-plus.ivshmem'})
+            self.assertEqual(tasks['orangepi-5-plus.ivshmem']['command'], [
+                'bash', str(ROOT / 'scripts/lib/platform-node.sh'), 'orangepi-5-plus',
+                'ivshmem', '--linux-kdir', str(work / 'kdir'),
+                '--busybox', str(work / 'busybox'), '--benchmark-only',
+            ])
 
 
 if __name__ == '__main__':

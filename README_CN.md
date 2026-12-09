@@ -60,8 +60,9 @@
 | `scripts/os/freertos.sh` | 通用 FreeRTOS 构建器 |
 | `scripts/os/rtthread.sh` | 通用 RT-Thread 构建器 |
 
-外部应用入口的使用方法见 `scripts/apps/README.md`。当前包含 AKA RK3588 Zephyr 机器人
-控制应用构建入口。
+外部应用入口的使用方法见 `scripts/apps/README.md`。当前入口覆盖 Orange Pi IVSHMEM
+板端客户机包、Linux 客户机 IVSHMEM 模块、QEMU mixed-guest IVSHMEM 镜像和三客户机
+功能测试 Zephyr 镜像。
 
 ### Rootfs 生成脚本
 
@@ -234,11 +235,6 @@ scripts/rootfs/debian.sh loongarch64 --debian unstable --out_dir IMAGES/rootfs
 外层专用平台文件和 `/opt/ltp` 不会进入嵌套镜像。系统刻意不生成
 `run-all.sh`：选择测试只负责打包测试资源，不规定执行顺序，也不会自动运行。
 
-QEMU AArch64 Alpine 的 `qemu_ivc_inject_nested_payloads()` 还会将匹配客户机内核的
-`/root/axvisor.ko`（IVC + IVSHMEM）和 `/root/ivc-subscribe` 安装到每份已有的
-嵌套客户机镜像。已有客户机测试和空闲空间预留保持不变，不新增 IVC 专用 rootfs，
-也不会自动加载模块。
-
 默认值如下：
 
 | 镜像范围 | BusyBox | Alpine | Debian |
@@ -381,8 +377,17 @@ scripts/tests/rootfs/rootfs-builder-options.sh --integration
 | `IMAGES/<platform>/arceos` | 某硬件平台的 ArceOS 产物 |
 | `IMAGES/orangepi/starry/orangepi-5-plus` | 可放入客户机根文件系统 `/guest/starry/orangepi-5-plus` 的 StarryOS 内核 |
 | `IMAGES/orangepi-5-plus-starry` | 独立 StarryOS 发布包的暂存目录（镜像、manifest 和 SHA256） |
+| `IMAGES/orangepi/ivshmem` | Orange Pi 板端 BallPick 与 Linux/Zephyr IVSHMEM benchmark 的客户机包 |
+| `IMAGES/qemu-aarch64/ivshmem-mix` | QEMU AArch64 mixed-guest IVSHMEM payload |
 | `IMAGES/rootfs/rootfs-aarch64-orangepi-jammy.img` | 包含三个 benchmark 的 Orange Pi Jammy 客户机 rootfs |
 | `IMAGES/rootfs/orangepi-5-plus.img` | 带同源嵌套客户机 rootfs 的可烧写 Ubuntu Jammy minimal 镜像 |
+
+当前板端 IVSHMEM 输入位于 `IMAGES/orangepi/ivshmem`，平台输出中原有的
+`robot-dual` 包继续保持可用。请使用
+[scripts/apps/README.md](scripts/apps/README.md) 中的板端与 QEMU IVSHMEM builder；
+平台入口分别为 `./build.sh platform orangepi-5-plus ivshmem` 和
+`./build.sh platform qemu-aarch64 ivshmem-mix`。
+发布构建应从干净的 `IMAGES/` 和输出目录开始。
 
 ### Orange Pi 5 Plus Linux 镜像
 
@@ -404,8 +409,10 @@ Orange Pi 命令分别发布各自的产物。只构建内核和 DTB：
 ./build.sh platform orangepi-5-plus all
 ```
 
-`all` 会先构建 Linux、U-Boot、ArceOS、StarryOS、Zephyr、FreeRTOS、AXIVC
-载荷和 benchmark 客户机 rootfs，再发布 `IMAGES/rootfs/orangepi-5-plus.img`。
+`all` 会先构建 Linux、U-Boot、ArceOS、StarryOS、Zephyr、FreeRTOS 和
+benchmark 客户机 rootfs，再发布 `IMAGES/rootfs/orangepi-5-plus.img`。普通 `all`
+流程将可复用的板端 IVSHMEM 输入交给专用 builder 生成，详见
+[scripts/apps/README.md](scripts/apps/README.md)。
 各单项构建命令不会发布该镜像。最终 Ubuntu Jammy minimal 根文件系统会在
 `/guest` 下包含全部平台载荷以及嵌套 rootfs：
 
@@ -422,7 +429,7 @@ Orange Pi 命令分别发布各自的产物。只构建内核和 DTB：
 静态链接的 AArch64 测例。客户机和外层文件系统默认各保留 256 MiB 可写空间。
 构建需要 `lz4`、`mke2fs`、`sfdisk`、`python3`、`debugfs`、
 `dumpe2fs`、`e2fsck` 和 `resize2fs`，但镜像组合不需要 loop mount。构建只打包
-测例，不会自动执行 benchmark。验证命令：
+测例，不会自动执行 benchmark，也不会改写已有模块索引。验证命令：
 
 ```bash
 bash scripts/tests/platform/orangepi-nested-content.sh \
@@ -493,13 +500,45 @@ rootfs 独立发布，默认包括 `initramfs-loongarch64-busybox.cpio.gz.tar.xz
 ```bash
 ./build.sh release pack
 
-# 或直接调用脚本
+# 或直接调用脚本，输入可为镜像根或单个平台目录
 scripts/tools/pack.sh --in_dir IMAGES --out_dir release
+scripts/tools/pack.sh --per-file --in_dir IMAGE --out_dir release
 ```
+
+打包器在默认和 `--per-file` 模式下都对当前输入做普通归档：保留当前目录内容和相对
+路径，不筛选看似历史的成员，不改写 initramfs，不检查 Starry/Zephyr 缓存标记，也不
+刷新模块索引。
+
+发布构建应使用干净的 `IMAGES/` 输入和专用的空输出目录。历史目录或归档是否出现在
+发布结果中由输入目录内容决定；`pack.sh` 不负责清理它们。
+
+因此，`orangepi.tar.xz` 原样反映当前 `IMAGES/orangepi`。当前板端构建在该目录下提供
+顶层 `ivshmem/{benchmark,ballpick}`、`ivshmem/manifest.toml` 和
+`ivshmem/SHA256SUMS`；原有的 `robot-dual` 包存在时也随当前输入保留。QEMU 归档
+同样原样包含当前输入，包括现行的 `arceos-ivshmem-*` 和 `ivshmem-mix` 产物。
+
+板端和 QEMU payload builder 都支持显式 `--tgoskits-src` 与 `--tgoskits-ref`，用于固定
+已准备的 checkout 或主线提交。TGOSKits 官方默认 `dev` 分支已包含两条流程使用的应用和
+配置。板端 builder 默认把客户机树写入 `IMAGES/orangepi/ivshmem/`，独立归档默认写入
+构建工作区。例如：
+
+```bash
+./scripts/apps/ivshmem-board-artifacts.sh \
+  --tgoskits-ref <mainline-commit> \
+  --linux-kdir <matching-linux-kdir> \
+  --busybox <aarch64-busybox> \
+  --output-dir IMAGES/orangepi/ivshmem \
+  --archive /tmp/tgos-images-ivshmem.tar.gz
+```
+
+独立归档根目录为 `ivshmem/`。解包后进入该目录，对 `SHA256SUMS` 执行
+`sha256sum -c SHA256SUMS`；校验清单中的文件路径为 `benchmark/...`、`ballpick/...`
+和 `manifest.toml`。
 
 ### 发布到 GitHub Release
 
 `--pack IMAGES,release` 表示先将 `IMAGES/` 中的产物打包到 `release/`，然后发布 `release/` 目录中的文件。
+仅打包不会发布，也不会持续覆盖已发布版本；下面的命令是独立、显式的发布操作。
 
 ```bash
 ./build.sh release github \

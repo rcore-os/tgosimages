@@ -208,18 +208,15 @@ test_injection_routing_and_order() (
     PLATFORM_IMAGES_DIR="$fake_root/IMAGES/qemu-aarch64"
     ROOTFS_BUILDERS=(busybox alpine debian)
     QEMU_OUTER_FREE_SIZE=19M
-    mkdir -p "$BUILD_DIR" "$PLATFORM_IMAGES_DIR/linux" "$fake_root/IMAGES/rootfs"
+    mkdir -p "$BUILD_DIR" "$PLATFORM_IMAGES_DIR/linux" \
+        "$PLATFORM_IMAGES_DIR/arceos" "$fake_root/IMAGES/rootfs"
     printf kernel >"$PLATFORM_IMAGES_DIR/linux/linux-qemu"
+    printf current >"$PLATFORM_IMAGES_DIR/arceos/arceos-ivshmem-publisher.bin"
+    printf current >"$PLATFORM_IMAGES_DIR/arceos/arceos-ivshmem-subscriber.bin"
     : >"$fake_root/IMAGES/rootfs/initramfs-aarch64-busybox.cpio.gz"
     : >"$fake_root/IMAGES/rootfs/rootfs-aarch64-busybox.img"
     : >"$fake_root/IMAGES/rootfs/rootfs-aarch64-alpine.img"
     : >"$fake_root/IMAGES/rootfs/rootfs-aarch64-debian.img"
-    qemu_prepare_ivc_payloads() {
-        mkdir -p "$BUILD_DIR/qemu-aarch64-ivc-rootfs-overlay/opt/ivc" "$PLATFORM_IMAGES_DIR/arceos"
-        printf ivc >"$BUILD_DIR/qemu-aarch64-ivc-rootfs-overlay/opt/ivc/tool"
-        printf ivc >"$PLATFORM_IMAGES_DIR/arceos/ivc-only"
-    }
-    qemu_ivc_validate_staged_payloads() { :; }
     rootfs_stage_guest_tree() { mkdir -p "$1/guest"; cp -a "$2/." "$1/guest/"; }
     rootfs_inject_guest_stage() {
         printf 'initramfs:%s:%s\n' "$1" "$2" >>"$call_log"
@@ -228,29 +225,25 @@ test_injection_routing_and_order() (
         cat "$2/linux/linux-qemu" >/dev/null
     }
     rootfs_inject_outer_payload_atomic() {
-        local ivc_guest=no
+        local payload=missing
         rootfs_validate_payload_tree "$2" || return 1
-        [[ ! -e $2/arceos/ivc-only ]] || ivc_guest=yes
-        printf 'atomic:%s:%s:%s:%s:%s:ivc-guest=%s\n' "$1" "$2" "$3" "$4" "$5" "$ivc_guest" >>"$call_log"
+        [[ -e $2/arceos/arceos-ivshmem-publisher.bin &&
+            -e $2/arceos/arceos-ivshmem-subscriber.bin ]] && payload=current
+        printf 'atomic:%s:%s:%s:%s:%s:payload=%s\n' \
+            "$1" "$2" "$3" "$4" "$5" "$payload" >>"$call_log"
     }
     _rootfs_validate_guest_image_set() { :; }
-    qemu_ivc_inject_nested_payloads() {
-        printf 'nested:%s:%s:%s\n' "$1" "$2" "$3" >>"$call_log"
-    }
     qemu_rootfs_inject_platform_dir || return 1
     [[ $(grep -c '^initramfs:' "$call_log") -eq 1 ]]
     [[ $(grep -c '^atomic:' "$call_log") -eq 3 ]]
-    [[ $(grep -c '^nested:' "$call_log") -eq 1 ]]
-    grep -q 'nested:.*rootfs-aarch64-alpine.img:.*qemu-aarch64-ivc-rootfs-overlay:19M$' "$call_log" || return 1
+    ! grep -q '^nested:' "$call_log" || return 1
     [[ $(sed -n '1p' "$call_log") == initramfs:* ]]
     grep -q "atomic:$BUILD_DIR/qemu-rootfs-final-aarch64\..*/rootfs-aarch64-busybox.img:.*:.*:rootfs-aarch64-busybox.img:19M" "$call_log" || return 1
-    grep -q "atomic:$BUILD_DIR/qemu-rootfs-final-aarch64\..*/rootfs-aarch64-alpine.img:.*:$BUILD_DIR/qemu-aarch64-ivc-rootfs-overlay:rootfs-aarch64-alpine.img:19M" "$call_log" || return 1
+    grep -q "atomic:$BUILD_DIR/qemu-rootfs-final-aarch64\..*/rootfs-aarch64-alpine.img:.*:$BUILD_DIR/qemu-rootfs-aarch64\..*/empty-overlay:rootfs-aarch64-alpine.img:19M" "$call_log" || return 1
     grep -q "atomic:$BUILD_DIR/qemu-rootfs-final-aarch64\..*/rootfs-aarch64-debian.img:.*:.*:rootfs-aarch64-debian.img:19M" "$call_log" || return 1
-    grep -q 'rootfs-aarch64-busybox.img:19M:ivc-guest=no$' "$call_log"
-    grep -q 'rootfs-aarch64-alpine.img:19M:ivc-guest=yes$' "$call_log"
-    grep -q 'rootfs-aarch64-debian.img:19M:ivc-guest=no$' "$call_log"
+    [[ $(grep -c 'payload=current$' "$call_log") -eq 3 ]]
 )
-run_ok 'BusyBox initramfs stays separate and each ext4 image gets one atomic call' test_injection_routing_and_order
+run_ok 'BusyBox stays separate and ext4 images get one atomic generic payload' test_injection_routing_and_order
 
 test_collision_precedes_output_touch() (
     local fake_root="$work/collision-root"
@@ -302,21 +295,22 @@ test_real_ext4_platform_injection() (
 )
 run_ok 'real ext4 platform injection normalizes private staging and preserves source timestamps' test_real_ext4_platform_injection
 
-test_real_ext4_shared_alpine_guests() (
-    local fake_root="$work/shared-alpine-root"
+test_real_ext4_generic_alpine_payload() (
+    local fake_root="$work/generic-alpine-root"
     local outer="$fake_root/IMAGES/rootfs/rootfs-aarch64-alpine.img"
-    local nested="$work/shared-alpine-guest.img"
-    local seed="$work/shared-alpine-seed"
-    local guest_seed="$work/shared-alpine-guest-seed"
-    local extracted="$work/shared-alpine-extracted.img"
+    local nested="$work/generic-alpine-guest.img"
+    local seed="$work/generic-alpine-seed"
+    local guest_seed="$work/generic-alpine-guest-seed"
+    local extracted="$work/generic-alpine-extracted.img"
     local index before_free
     ROOT_DIR=$fake_root BUILD_DIR="$fake_root/build" ARCH=aarch64
     PLATFORM_IMAGES_DIR="$fake_root/IMAGES/qemu-aarch64"
     ROOTFS_BUILDERS=(alpine)
     ROOTFS_GUEST_COUNT=2 QEMU_OUTER_FREE_SIZE=1M
-    mkdir -p "$BUILD_DIR" "$PLATFORM_IMAGES_DIR/linux" "$(dirname -- "$outer")" \
+    mkdir -p "$BUILD_DIR" "$PLATFORM_IMAGES_DIR/arceos" "$(dirname -- "$outer")" \
         "$seed/guest" "$guest_seed/guest-tests/existing"
-    printf kernel >"$PLATFORM_IMAGES_DIR/linux/linux-qemu"
+    printf modern >"$PLATFORM_IMAGES_DIR/arceos/arceos-ivshmem-publisher.bin"
+    printf modern >"$PLATFORM_IMAGES_DIR/arceos/arceos-ivshmem-subscriber.bin"
     printf existing-test >"$guest_seed/guest-tests/existing/tool"
     _rootfs_builder_normalize_overlay_seconds "$guest_seed"
     make_ext4 "$nested"
@@ -328,63 +322,47 @@ test_real_ext4_shared_alpine_guests() (
     done
     _rootfs_builder_normalize_overlay_seconds "$seed"
     _rootfs_inject_tree_via_debugfs "$outer" "$seed"
-    qemu_prepare_ivc_payloads() {
-        local overlay="$BUILD_DIR/qemu-aarch64-ivc-rootfs-overlay"
-        mkdir -p "$overlay/root"
-        printf matching-module >"$overlay/root/axvisor.ko"
-        printf subscriber >"$overlay/root/ivc-subscribe"
-        chmod 0755 "$overlay/root/ivc-subscribe"
-    }
-    qemu_ivc_validate_staged_payloads() { :; }
     qemu_rootfs_inject_platform_dir || return 1
     for index in 0 1; do
         dump_ext4_path "$outer" "/guest/rootfs-aarch64-alpine-${index}.img" "$extracted" || return 1
-        dump_ext4_path "$extracted" /root/axvisor.ko "$work/module" || return 1
-        [[ $(cat "$work/module") == matching-module ]] || return 1
-        dump_ext4_path "$extracted" /root/ivc-subscribe "$work/subscriber" || return 1
-        [[ $(cat "$work/subscriber") == subscriber ]] || return 1
-        debugfs -R 'stat /root/ivc-subscribe' "$extracted" 2>/dev/null | grep -q 'Mode:  *0755' || return 1
         dump_ext4_path "$extracted" /guest-tests/existing/tool "$work/existing" || return 1
         [[ $(cat "$work/existing") == existing-test ]] || return 1
         [[ $(rootfs_ext4_free_bytes "$extracted") -ge $before_free ]] || return 1
     done
-    dump_ext4_path "$outer" /root/axvisor.ko "$work/module" || return 1
-    [[ $(cat "$work/module") == matching-module ]] || return 1
+    for index in publisher subscriber; do
+        dump_ext4_path "$outer" "/guest/arceos/arceos-ivshmem-${index}.bin" \
+            "$work/current" || return 1
+        [[ $(cat "$work/current") == modern ]] || return 1
+    done
 )
-run_ok 'Alpine guests share IVC payloads without losing existing tests or free space' test_real_ext4_shared_alpine_guests
+run_ok 'real ext4 injection preserves nested guests and current platform payloads' \
+    test_real_ext4_generic_alpine_payload
 
-test_real_ext4_overlay_failure_rolls_back() (
+test_real_ext4_payload_failure_rolls_back() (
     local fake_root="$work/rollback-root"
     local outer="$fake_root/IMAGES/rootfs/rootfs-aarch64-alpine.img"
-    local seed="$work/rollback-seed"
     local before
     ROOT_DIR=$fake_root BUILD_DIR="$fake_root/build" ARCH=aarch64
     PLATFORM_IMAGES_DIR="$fake_root/IMAGES/qemu-aarch64"
     ROOTFS_BUILDERS=(alpine)
     QEMU_OUTER_FREE_SIZE=1M
-    mkdir -p "$BUILD_DIR" "$PLATFORM_IMAGES_DIR/linux" "$(dirname -- "$outer")" "$seed/guest"
-    printf kernel >"$PLATFORM_IMAGES_DIR/linux/linux-qemu"
+    mkdir -p "$BUILD_DIR" "$PLATFORM_IMAGES_DIR/arceos" "$(dirname -- "$outer")"
+    mkfifo "$PLATFORM_IMAGES_DIR/arceos/unsupported-payload"
     make_ext4 "$outer"
-    printf nested >"$seed/guest/rootfs-aarch64-alpine.img"
-    _rootfs_inject_tree_via_debugfs "$outer" "$seed"
     before=$(sha256sum "$outer" | awk '{print $1}')
-    qemu_prepare_ivc_payloads() {
-        local overlay="$BUILD_DIR/qemu-aarch64-ivc-rootfs-overlay"
-        mkdir -p "$overlay/guest"
-        printf collision >"$overlay/guest/linux"
-    }
-    qemu_ivc_validate_staged_payloads() { :; }
     ! (qemu_rootfs_inject_platform_dir)
     [[ $before == $(sha256sum "$outer" | awk '{print $1}') ]]
 )
-run_ok 'real ext4 outer image rolls back on Alpine IVC overlay semantic failure' test_real_ext4_overlay_failure_rolls_back
+run_ok 'real ext4 outer image rolls back on generic payload validation failure' \
+    test_real_ext4_payload_failure_rolls_back
 
 test_help() {
     local output
     output=$(bash "$repo_root/build.sh" help)
     [[ $output == *'--outer-tests'* && $output == *'--guest-tests'* ]]
     output=$(bash "$repo_root/scripts/platform/qemu.sh" aarch64 --help)
-    [[ $output == *'nested'* && $output == *'BusyBox initramfs'* && $output == *'--outer-free-size'* ]]
+    [[ $output == *'nested'* && $output == *'BusyBox initramfs'* &&
+        $output == *'--outer-free-size'* && $output == *'ivshmem-mix'* ]]
 }
 run_ok 'top-level and QEMU help document test composition options' test_help
 
