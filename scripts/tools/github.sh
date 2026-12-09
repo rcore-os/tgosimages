@@ -379,6 +379,7 @@ registry_process_asset() {
     local target
     local arch
     local os_name
+    local description
 
     asset_name="$(basename "${asset_file}")"
     stem="$(strip_archive_suffix "${asset_name}")"
@@ -397,6 +398,17 @@ registry_process_asset() {
     if [[ "${stem}" == "orangepi-5-plus.img" ]]; then
         registry_emit_entry "${output_file}" "${stem}" "${version}" \
             "Bootable disk image for Orange Pi development board" \
+            "$(registry_sha256 "${asset_file}")" "aarch64" "${url}" "${released_at}"
+        return 0
+    fi
+
+    if [[ "${stem}" == "phytiumpi.img" || "${stem}" == "phytiumpi.rootfs.ext2" ]]; then
+        case "${stem}" in
+            phytiumpi.img) description="Bootable disk image for Phytium Pi" ;;
+            phytiumpi.rootfs.ext2) description="Root filesystem image for Phytium Pi" ;;
+        esac
+        registry_emit_entry "${output_file}" "${stem}" "${version}" \
+            "${description}" \
             "$(registry_sha256 "${asset_file}")" "aarch64" "${url}" "${released_at}"
         return 0
     fi
