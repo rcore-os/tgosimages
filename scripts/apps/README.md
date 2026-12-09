@@ -692,12 +692,19 @@ BusyBox 为动态链接时再设置 `AXVISOR_IVC_MUSL_LOADER=<ld-musl-aarch64.so
 脚本会核对 `AXVISOR_IVC_LINUX_IMAGE` 与 KDIR 中
 `arch/arm64/boot/Image` 完全一致，并检查 KDIR 的 release 与既有 profile 所需配置。
 `ZEPHYR_BASE` 还必须是 clean Git worktree，且 HEAD 严格等于上述 Zephyr pin。
-Linux initramfs 包含由同一 KDIR 构建的 write-back `ivshmem.ko`、静态 C workload 和
-BusyBox；Starry initramfs 包含公共协议 workload；Zephyr runtime DTB 保留原 PCI 节点删除、
+Linux workload 链接当前 TGOSKits `apps/linux/ivshmem/message-peer` 生成的
+`liblinux_ivshmem.a`，initramfs 还包含由同一 KDIR 构建的 write-back
+`ivshmem.ko` 和 BusyBox。Starry workload 编译 `client/pairwise.c` 与当前
+`apps/starry/ivshmem/src/starry_ivshmem.c`，两段编译单元都固定启用
+`IVSHMEM_MIX_STARRY_PERMISSIONS=1`；运行成功后输出
+`IVSHMEM_STARRY_PERMISSIONS_PASS peer=2`。Zephyr runtime DTB 保留原 PCI 节点删除、
 `zephyr,*` chosen 属性清理和 PL011 `stdout-path` 处理。
 
-Zephyr consumer 合约为 `load=0x40000000`、`entry=0x4000c4ac`。脚本读取实际 ELF
-entry 和首个 `LOAD` 地址，任一不符即失败，不在生产方放宽。暂存树固定包含：
+Zephyr consumer 合同只从当前用例的 `configs/peer-1-zephyr.toml` 读取
+`kernel_load_addr` 与 `entry_point`，不再在生产脚本另存一组期望值。当前字段为
+`load=0x40000000`、`entry=0x4000c51c`。脚本将配置与构建 ELF 的首个 `LOAD`
+地址和实际 entry 逐项比较；配置字段缺失或任一地址不符时立即失败，不在生产方放宽。
+暂存树固定包含：
 
 ```text
 IMAGES/qemu-aarch64/ivshmem-mix/linux/Image
@@ -714,8 +721,9 @@ IMAGES/qemu-aarch64/ivshmem-mix/zephyr/zephyr-runtime.dtb
 或测试。
 
 `metadata.toml` 不含构建机绝对路径，记录父镜像 `qemu-aarch64`、suite
-`ivshmem-mix`、TGOSKits commit、Linux release、Zephyr commit、entry 和 load。使用现有
-打包与 registry 脚本生成发布归档及条目：
+`ivshmem-mix`、TGOSKits 源 commit SHA 与 worktree 状态、Starry 权限开关
+`ivshmem_mix_starry_permissions=true`、Linux release、Zephyr commit、合同配置路径、
+实际 entry 和 load。使用现有打包与 registry 脚本生成发布归档及条目：
 
 ```bash
 ./build.sh release pack

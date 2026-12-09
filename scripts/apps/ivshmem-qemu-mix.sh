@@ -13,8 +13,9 @@ PARENT_IMAGE=qemu-aarch64
 SUITE=ivshmem-mix
 CASE_REL=test-suit/axvisor/qemu/aarch64/ivshmem-mix
 ZEPHYR_RELEASE_COMMIT=30bef2a126198f73ecc1f8a90590579e03379b18
-ZEPHYR_EXPECTED_LOAD=0x40000000
-ZEPHYR_EXPECTED_ENTRY=0x4000c4ac
+ZEPHYR_CONFIG=""
+ZEPHYR_EXPECTED_LOAD=""
+ZEPHYR_EXPECTED_ENTRY=""
 
 TGOSKITS_REPO_URL="${TGOSKITS_REPO_URL:-https://github.com/rcore-os/tgoskits.git}"
 TGOSKITS_REF_WAS_SET=0
@@ -154,6 +155,23 @@ require_absolute_executable() {
     local label="$1" path="$2"
     [[ "${path}" == /* ]] || die "${label} must be absolute: ${path}"
     [[ -x "${path}" ]] || die "${label} is not executable: ${path}"
+}
+
+read_toml_hex() {
+    local label="$1" key="$2" config="$3" value
+    local -a values
+
+    mapfile -t values < <(
+        sed -nE "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*([^#[:space:]]+).*/\\1/p" \
+            "${config}"
+    )
+    [[ ${#values[@]} -eq 1 ]] ||
+        die "${config} must contain exactly one ${key} for ${label}"
+    value="${values[0]}"
+    [[ "${value}" =~ ^0[xX][0-9a-fA-F](_?[0-9a-fA-F])*$ ]] ||
+        die "${config} has an invalid ${key}: ${value}"
+    value="${value//_/}"
+    printf '0x%x\n' "$((value))"
 }
 
 resolve_prefix_gcc() {
@@ -302,6 +320,7 @@ validate_tgoskits_inputs() {
     local required
     CASE_DIR="${TGOSKITS_SRC_DIR}/${CASE_REL}"
     CLIENT_DIR="${CASE_DIR}/client"
+    ZEPHYR_CONFIG="${CASE_DIR}/configs/peer-1-zephyr.toml"
 
     for required in \
         "${CLIENT_DIR}/pairwise.c" \
@@ -309,18 +328,25 @@ validate_tgoskits_inputs() {
         "${CLIENT_DIR}/prj.conf" \
         "${CASE_DIR}/guest-build.toml" \
         "${CASE_DIR}/linux-init.sh" \
+        "${ZEPHYR_CONFIG}" \
         "${CASE_DIR}/zephyr/qemu_cortex_a53_axvisor.overlay" \
         "${CASE_DIR}/zephyr/qemu_cortex_a53_axvisor.conf" \
-        "${TGOSKITS_SRC_DIR}/apps/common/ivc/include/ivc.h" \
-        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_axivc.c" \
+        "${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include/ivshmem.h" \
+        "${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include/ivshmem_lane_internal.h" \
+        "${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include/tgos_ivshmem_app.h" \
+        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_ivshmem.c" \
+        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_ivshmem.h" \
         "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/bar2-wb/Kbuild" \
         "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/bar2-wb/ivshmem.c" \
         "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/message-peer/Cargo.toml" \
         "${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/zephyr/module.yml"; do
         [[ -s "${required}" ]] || die "Required TGOSKits input missing: ${required}"
     done
-    [[ -d "${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/samples/common" ]] ||
-        die "Required TGOSKits Zephyr sample include directory is missing"
+
+    ZEPHYR_EXPECTED_ENTRY=$(read_toml_hex "Zephyr entry point" entry_point \
+        "${ZEPHYR_CONFIG}")
+    ZEPHYR_EXPECTED_LOAD=$(read_toml_hex "Zephyr kernel load address" \
+        kernel_load_addr "${ZEPHYR_CONFIG}")
 }
 
 resolve_output_dir() {
@@ -371,12 +397,12 @@ build_starry() {
         -Wpedantic \
         -fno-common \
         -D_POSIX_C_SOURCE=200809L \
-        -DIVC_LOCAL_PEER_ID=2 \
-        -I"${TGOSKITS_SRC_DIR}/apps/common/ivc/include" \
-        -I"${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/samples/common" \
+        -DIVSHMEM_LOCAL_PEER_ID=2 \
+        -DIVSHMEM_MIX_STARRY_PERMISSIONS=1 \
+        -I"${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include" \
         -I"${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src" \
         "${CLIENT_DIR}/pairwise.c" \
-        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_axivc.c" \
+        "${TGOSKITS_SRC_DIR}/apps/starry/ivshmem/src/starry_ivshmem.c" \
         -static \
         -no-pie \
         -Wl,--gc-sections \
@@ -440,9 +466,9 @@ build_zephyr() {
     ZEPHYR_ENTRY=$(printf '0x%x' "$((ZEPHYR_ENTRY))")
     ZEPHYR_LOAD=$(printf '0x%x' "$((ZEPHYR_LOAD))")
     [[ "${ZEPHYR_LOAD}" == "${ZEPHYR_EXPECTED_LOAD}" ]] ||
-        die "Zephyr load ${ZEPHYR_LOAD} does not match consumer contract ${ZEPHYR_EXPECTED_LOAD}; synchronized TGOSKits VM config is required"
+        die "Zephyr load ${ZEPHYR_LOAD} does not match ${ZEPHYR_CONFIG} kernel_load_addr ${ZEPHYR_EXPECTED_LOAD}"
     [[ "${ZEPHYR_ENTRY}" == "${ZEPHYR_EXPECTED_ENTRY}" ]] ||
-        die "Zephyr entry ${ZEPHYR_ENTRY} does not match consumer contract ${ZEPHYR_EXPECTED_ENTRY}; synchronized TGOSKits VM config is required"
+        die "Zephyr entry ${ZEPHYR_ENTRY} does not match ${ZEPHYR_CONFIG} entry_point ${ZEPHYR_EXPECTED_ENTRY}"
 
     install -m 0644 "${build_dir}/zephyr/zephyr.bin" \
         "${WORK_DIR}/zephyr/zephyr.bin"
@@ -487,7 +513,7 @@ build_zephyr() {
 build_linux() {
     local linux_target="${WORK_DIR}/linux-target"
     local module_build="${WORK_DIR}/linux-module"
-    local linux_lib="${linux_target}/aarch64-unknown-linux-musl/release/liblinux_ivc.a"
+    local linux_lib="${linux_target}/aarch64-unknown-linux-musl/release/liblinux_ivshmem.a"
     local linux_stage="${WORK_DIR}/linux/initramfs"
     local applet
 
@@ -516,8 +542,8 @@ build_linux() {
         -Wpedantic \
         -fno-common \
         -D_POSIX_C_SOURCE=200809L \
-        -DIVC_LOCAL_PEER_ID=3 \
-        -I"${TGOSKITS_SRC_DIR}/apps/common/ivc/include" \
+        -DIVSHMEM_LOCAL_PEER_ID=3 \
+        -I"${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include" \
         "${CLIENT_DIR}/pairwise.c" \
         "${linux_lib}" \
         -static \
@@ -600,8 +626,10 @@ suite = "${SUITE}"
 arch = "aarch64"
 tgoskits_commit = "${TGOSKITS_COMMIT}"
 tgoskits_worktree = "${TGOSKITS_WORKTREE}"
+ivshmem_mix_starry_permissions = true
 linux_release = "${LINUX_RELEASE}"
 zephyr_commit = "${ZEPHYR_COMMIT}"
+zephyr_contract_config = "configs/peer-1-zephyr.toml"
 zephyr_load = "${ZEPHYR_LOAD}"
 zephyr_entry = "${ZEPHYR_ENTRY}"
 EOF
