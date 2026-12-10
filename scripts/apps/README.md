@@ -316,7 +316,7 @@ Orange Pi 平台目录中的 `ivshmem/` 是 `pack.sh` 的直接输入树：
 
 benchmark Linux 程序安装权限为 `0755`，`Image` 和 `ivshmem.ko` 为 `0644`。
 BallPick functional 源码从 TGOSKits 的
-`apps/axvisor/normal/board-ballpick-robot/ivshmem/functional` 读取，Linux 与 StarryOS
+`test-suit/axvisor/board/orangepi-5-plus/ivshmem-functional` 读取，Linux 与 StarryOS
 initramfs 都把 helper 安装为 `/usr/bin/ballpick-ivshmem-job`。benchmark 的 Linux
 用户态由当前 `linux-ivshmem-subscriber` 静态 C 库链接，产物直接命名为
 `ivshmem-linux-bench`。为对齐 Rust-Shyper 的 Linux testShmem Makefile 默认

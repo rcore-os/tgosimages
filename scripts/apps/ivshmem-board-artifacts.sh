@@ -354,7 +354,11 @@ resolve_tgoskits() {
             pwd -P)
     fi
     TGOSKITS_COMMIT=$(git -C "${TGOSKITS_SRC_DIR}" rev-parse HEAD)
-    FUNCTIONAL_DIR="${TGOSKITS_SRC_DIR}/apps/axvisor/normal/board-ballpick-robot/ivshmem/functional"
+    FUNCTIONAL_DIR="${TGOSKITS_SRC_DIR}/test-suit/axvisor/board/orangepi-5-plus/ivshmem-functional"
+    if [[ ! -d "${FUNCTIONAL_DIR}" ]]; then
+        # Keep building TGOSKits refs that predate the board suite move.
+        FUNCTIONAL_DIR="${TGOSKITS_SRC_DIR}/apps/axvisor/normal/board-ballpick-robot/ivshmem/functional"
+    fi
     BENCHMARK_DIR="${TGOSKITS_SRC_DIR}/benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark"
     POSIX_CLIENT_DIR="${FUNCTIONAL_DIR}/client"
     ZEPHYR_BENCHMARK_DIR="${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/samples/benchmark"
