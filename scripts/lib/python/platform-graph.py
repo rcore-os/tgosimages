@@ -41,7 +41,7 @@ def board_graph(name, declaration, args):
     for key in ('ARCEOS_SRC_DIR', 'FREERTOS_SRC_DIR', 'FREERTOS_KERNEL_SRC_DIR', 'ZEPHYR_SRC_DIR',
                 'STARRY_SRC_DIR', 'RTTHREAD_SRC_DIR', 'BUSYBOX_SRC_DIR', 'TGOSKITS_SRC_DIR',
                 'ROOTFS_TEST_BUILD_ROOT', 'ORANGEPI_UBOOT_WORKDIR', 'ORANGEPI_BASE_IMAGE',
-                'IVSHMEM_BOARD_BUILD_DIR'):
+                'IVSHMEM_BOARD_BUILD_DIR', 'IVSHMEM_LATENCY_BUILD_DIR'):
         if os.environ.get(key) and workspace not in Path(os.environ[key]).resolve().parents:
             raise ValueError(f'Mutable path escapes workspace {name}: {key}')
     cache = Path(os.environ.get('BUILD_CACHE_DIR', ROOT / 'build/.cache')).resolve()

@@ -2,10 +2,11 @@
 
 本目录存放“业务应用属于其他仓库、系统构建环境属于 TGOSImages”场景的薄封装脚本。
 
-当前包含四个入口：
+当前包含五个入口：
 
 ```text
 scripts/apps/ivshmem-board-artifacts.sh
+scripts/apps/ivshmem-latency-artifacts.sh
 scripts/apps/ivshmem-linux-module.sh
 scripts/apps/ivshmem-qemu-mix.sh
 scripts/apps/zephyr-triple-guest-functional.sh
@@ -14,6 +15,10 @@ scripts/apps/zephyr-triple-guest-functional.sh
 `ivshmem-board-artifacts.sh` 从托管或显式 TGOSKits checkout 构建 Orange Pi 5 Plus
 BallPick 功能测试和 Linux/Zephyr IVSHMEM benchmark 客户机文件，也可只构建 benchmark
 两端，生成带清单和校验和的客户机包。
+
+`ivshmem-latency-artifacts.sh` 构建 Orange Pi 5 Plus IVSHMEM 客户机间延迟基准装到板端
+rootfs 上的三份运行物：静态链接的 Linux 用户态程序 `ivshmem-linux-latency`，以及
+Zephyr 的 `zephyr.bin`/`zephyr.dtb`。
 
 `ivshmem-linux-module.sh` 从指定的 axvisor-tools 或 TGOSKits checkout 读取 IVSHMEM
 Linux 驱动源码，为指定的匹配 Linux 内核构建一个本地内核模块。默认不联网获取源码。
@@ -43,6 +48,7 @@ TGOSKits/                                 # IVSHMEM 应用、驱动源码和板�
 tgosimages/                               # 系统构建环境和发布产物
 ├── scripts/os/zephyr.sh                  # 通用 Zephyr 构建器
 ├── scripts/apps/ivshmem-board-artifacts.sh # Orange Pi IVSHMEM 客户机包
+├── scripts/apps/ivshmem-latency-artifacts.sh # Orange Pi IVSHMEM 延迟基准包
 ├── scripts/apps/ivshmem-linux-module.sh  # 独立 Linux IVSHMEM 模块入口
 ├── scripts/apps/ivshmem-qemu-mix.sh      # QEMU AArch64 mixed-guest 入口
 ├── scripts/apps/zephyr-triple-guest-functional.sh
@@ -350,7 +356,87 @@ cargo xtask axvisor test board \
 
 ---
 
-## 5. 构建 QEMU AArch64 IVSHMEM mixed-guest 镜像
+## 5. 构建 Orange Pi IVSHMEM 客户机间延迟镜像
+
+`ivshmem-latency-artifacts.sh` 为 Orange Pi 5 Plus 构建 IVSHMEM 客户机间延迟基准所需
+的三份运行物，它们装到板端 rootfs 的 `/guest/ivshmem/latency/` 下，与第 4 节的
+benchmark 包同样由板端文件系统提供客户机镜像：Linux 侧是 musl 静态链接的普通用户态
+程序 `ivshmem-linux-latency`，Zephyr 侧使用 TGOSKits 的
+`apps/zephyr/ivshmem/samples/latency` 样本的 `zephyr.bin`/`zephyr.dtb`。与第 4 节
+不同，该包不交付 Linux `Image` 与 `ivshmem.ko`：延迟用例沿用板端
+`/guest/ivshmem/benchmark/linux/` 上的既有内核与模块，因此也不需要 Linux KDIR。
+
+平台统一入口为：
+
+```bash
+./build.sh platform orangepi-5-plus ivshmem-latency
+```
+
+可用 `--help` 查看当前参数，其它选项转发给 `ivshmem-latency-artifacts.sh`。直接调用
+脚本时，未指定 `--tgoskits-src` 会优先使用兄弟目录 `../tgoskits` 的本地 checkout；
+只有兄弟目录不存在时才回到托管模式。显式 checkout 允许 dirty 工作树，脚本记录构建前
+后的 Git 状态并阻止构建过程改动该 checkout。
+
+脚本按以下步骤工作：
+
+1. 在独立 cargo target 目录离线构建 `linux-ivshmem-subscriber` 静态库，再用
+   `aarch64-linux-musl-gcc -O2 -static -no-pie` 编译
+   `apps/linux/ivshmem/latency/main.c`，产物是 `ivshmem-linux-latency`；
+2. 用 `scripts/os/zephyr.sh orangepi-5-plus` 构建 latency 样本，产出 `zephyr.bin`
+   与 `zephyr.dtb`，并把 DTB 归一到运行时形态：删除编译期 PCI host、虚拟 PL011 和
+   `zephyr,*` chosen 属性，保留 `/memory@40000000` 与 `/interrupt-controller@fe600000`；
+3. 发布运行物目录，写 `manifest.toml` 与 `SHA256SUMS`。
+
+产物目录默认为 `IMAGES/orangepi/ivshmem-latency/`：
+
+```text
+linux/ivshmem-linux-latency
+zephyr/zephyr.bin
+zephyr/zephyr.dtb
+manifest.toml
+SHA256SUMS
+```
+
+三份运行物的板端落点分别是 `/guest/ivshmem/latency/linux/ivshmem-linux-latency`
+（`0755`）、`/guest/ivshmem/latency/zephyr/zephyr.bin` 与
+`/guest/ivshmem/latency/zephyr/zephyr.dtb`（均 `0644`），文件和目录由 root 拥有；
+完整的安装命令与 sudoers 授权行见 TGOSKits 的
+`benchmarks/axvisor/board-orangepi-5-plus/ivshmem-latency/README.md`。
+
+发布前脚本已自检：`ivshmem-linux-latency` 是 AArch64 非 PIE 静态 ELF；
+`zephyr.bin` 以 ARM64 `B` 开头、偏移 `0x38` 为 `ARMd`、ELF 首个 `LOAD` 段为
+`0x40000000`；运行时 DTB 可被 `dtc` 解析；暂存树里的 `sha256sum -c SHA256SUMS` 通过。
+`manifest.toml` 记录产物用途、板端落点路径、相对路径、字节数、SHA-256、Zephyr 与
+TGOSKits/tgosimages 的来源 commit，以及参与构建的 TGOSKits 源文件 SHA-256，不写构建机
+绝对路径；`latency_linux_kernel` 与 `latency_linux_module` 两个字段写明本包不提供的
+板端内核与模块位置。产物校验：
+
+```bash
+cd IMAGES/orangepi/ivshmem-latency
+sha256sum -c SHA256SUMS
+```
+
+该目标不进入平台 `all`，与 `ivshmem` 的取舍一致：它和 benchmark 包一样要先安装到板端
+rootfs，再跑板测。需要复用已缓存的 Zephyr 环境时，可传入
+`--zephyr-src-dir`/`--zephyr-sdk-dir`/`--zephyr-pyenv`（或同名环境变量）：
+
+```bash
+ZEPHYR_SRC_DIR=<zephyr-checkout> \
+ZEPHYR_SDK_DIR=<zephyr-sdk> \
+ZEPHYR_PYENV=<zephyr-pyenv> \
+./scripts/apps/ivshmem-latency-artifacts.sh \
+  --tgoskits-src /path/to/tgoskits-checkout \
+  --musl-cc /path/to/aarch64-linux-musl-gcc \
+  --musl-ar /path/to/aarch64-linux-musl-ar
+```
+
+经 `build.sh platform` 调用时，平台图要求可变路径落在当前平台工作区内，因此指向
+工作区外的 Zephyr 缓存应直接调用本脚本，而不是平台入口。普通打包会把
+`IMAGES/orangepi` 整棵目录放入 `orangepi.tar.xz`，所以该产物存在时也会随之入包。
+
+---
+
+## 6. 构建 QEMU AArch64 IVSHMEM mixed-guest 镜像
 
 `ivshmem-qemu-mix.sh` 把 TGOSKits 已通过四客机 QEMU 验证的
 `test-suit/axvisor/qemu/aarch64/ivshmem-mix` 源码准备逻辑迁入 tgosimages。它不生成
@@ -479,7 +565,7 @@ registry，也不在 TGOSKits CI 中添加准备脚本。
 
 ---
 
-## 6. 打包与部署边界
+## 7. 打包与部署边界
 
 普通打包只归档调用时输入目录中的内容：
 
@@ -494,11 +580,14 @@ registry，也不在 TGOSKits CI 中添加准备脚本。
 
 ---
 
-## 7. 验证边界
+## 8. 验证边界
 
 以下检查分别验收不同输入，不能用局部检查替代完整板端验证：
 
 - 客户机包：在解出的 `ivshmem/` 中执行 `sha256sum -c SHA256SUMS`；
+- 延迟基准包：在 `IMAGES/orangepi/ivshmem-latency/` 中执行
+  `sha256sum -c SHA256SUMS`，并确认三份运行物（`linux/ivshmem-linux-latency`、
+  `zephyr/zephyr.bin`、`zephyr/zephyr.dtb`）与 `manifest.toml` 记录的落点路径一致；
 - SD 镜像：确认 `/guest/ivshmem/benchmark/...` 与
   `/guest/ivshmem/ballpick/...` 的路径、哈希和来源一致；
 - 板端 benchmark：Linux 与 Zephyr 端按 TGOSKits benchmark 要求输出成功标记；
@@ -510,7 +599,7 @@ registry，也不在 TGOSKits CI 中添加准备脚本。
 
 ---
 
-## 8. 建议提交范围
+## 9. 建议提交范围
 
 TGOSImages 的系统构建改动应与 AKA 机器人业务、TGOSKits 的 IVSHMEM 实现和 AxVisor
 VM 配置分开提交。

@@ -75,6 +75,7 @@ usage() {
     printf '%s\n' "      Rootfs test/size options apply to ext4 outer+nested images; BusyBox initramfs gets platform payload only."
     printf '%s\n' "  $0 platform orangepi-5-plus starry"
     printf '%s\n' "  $0 platform orangepi-5-plus ivshmem --help"
+    printf '%s\n' "  $0 platform orangepi-5-plus ivshmem-latency --help"
     printf '%s\n' "  $0 os arceos aarch64-dyn --image-name arceos.bin"
     printf '%s\n' "  $0 os starry orangepi-5-plus"
     printf '%s\n' "  $0 os all <options>"

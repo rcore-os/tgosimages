@@ -401,6 +401,7 @@ Artifacts are collected under `IMAGES/`. Common locations include:
 | `IMAGES/orangepi/starry/orangepi-5-plus` | StarryOS kernel for `/guest/starry/orangepi-5-plus` |
 | `IMAGES/orangepi-5-plus-starry` | Standalone StarryOS release staging (image, manifest, and SHA256) |
 | `IMAGES/orangepi/ivshmem` | Orange Pi board guest package for BallPick and the Linux/Zephyr IVSHMEM benchmark |
+| `IMAGES/orangepi/ivshmem-latency` | Orange Pi board filesystem runtime files for the IVSHMEM guest-to-guest latency benchmark |
 | `IMAGES/qemu-aarch64/ivshmem-mix` | QEMU AArch64 mixed-guest IVSHMEM payloads |
 | `IMAGES/rootfs/rootfs-aarch64-orangepi-jammy.img` | Orange Pi Jammy guest rootfs with the three benchmarks |
 | `IMAGES/rootfs/orangepi-5-plus.img` | Flashable Ubuntu Jammy minimal image with a same-origin nested guest rootfs |
@@ -410,7 +411,8 @@ The current board IVSHMEM input is `IMAGES/orangepi/ivshmem`, while the existing
 board and QEMU IVSHMEM builders described in
 [scripts/apps/README.md](scripts/apps/README.md);
 their platform entries are `./build.sh platform orangepi-5-plus ivshmem` and
-`./build.sh platform qemu-aarch64 ivshmem-mix`.
+`./build.sh platform qemu-aarch64 ivshmem-mix`. The latency guest inputs use
+`./build.sh platform orangepi-5-plus ivshmem-latency`.
 Release builds should start from a clean `IMAGES/` tree and output directory.
 
 ### Orange Pi 5 Plus Linux image
@@ -548,7 +550,10 @@ their contents determine the release archives.
 Consequently, `orangepi.tar.xz` reflects the current `IMAGES/orangepi` tree. A
 current board build provides top-level `ivshmem/{benchmark,ballpick}`,
 `ivshmem/manifest.toml`, and `ivshmem/SHA256SUMS`; the retained `robot-dual`
-package is included when present. QEMU archives likewise include the current
+package is included when present. When the IVSHMEM latency package has been
+built, `ivshmem-latency/{linux/ivshmem-linux-latency,zephyr/zephyr.bin,zephyr/zephyr.dtb}`
+plus its own `manifest.toml` and `SHA256SUMS` are current inputs too. QEMU
+archives likewise include the current
 `arceos-ivshmem-*` and `ivshmem-mix` artifacts without special filtering.
 
 The reusable board and QEMU payload builders accept explicit `--tgoskits-src` and
