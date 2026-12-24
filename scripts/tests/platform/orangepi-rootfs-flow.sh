@@ -202,32 +202,12 @@ test_ivshmem_forwarding() (
         [[ $producer == "$expected" ]] || return 1
         printf '%s\n' "$*" >"$work/ivshmem-args"
     }
-    ivshmem --benchmark-only --linux-kdir /tmp/kdir --busybox /tmp/busybox \
-        --archive /tmp/ivshmem-benchmark.tar.gz
-    assert_eq '--benchmark-only --linux-kdir /tmp/kdir --busybox /tmp/busybox --archive /tmp/ivshmem-benchmark.tar.gz' \
+    ivshmem --tgoskits-src /tmp/tgoskits --linux-kdir /tmp/kdir --busybox /tmp/busybox \
+        --output-dir /tmp/ivshmem --archive /tmp/ivshmem-benchmark.tar.gz
+    assert_eq '--tgoskits-src /tmp/tgoskits --linux-kdir /tmp/kdir --busybox /tmp/busybox --output-dir /tmp/ivshmem --archive /tmp/ivshmem-benchmark.tar.gz' \
         "$(cat "$work/ivshmem-args")" 'ivshmem arguments are forwarded to the canonical producer'
 )
 run_ok 'ivshmem forwards arguments to the canonical producer' test_ivshmem_forwarding
-
-test_ivshmem_latency_forwarding() (
-    bash() {
-        local producer expected
-        producer=$(realpath -m -- "$1") || return 1
-        expected=$(realpath -m -- "$repo_root/scripts/apps/ivshmem-latency-artifacts.sh") ||
-            return 1
-        shift
-        [[ $producer == "$expected" ]] || return 1
-        printf '%s\n' "$*" >"$work/ivshmem-latency-args"
-    }
-    ivshmem-latency \
-        --tgoskits-src /tmp/tgoskits --zephyr-src-dir /tmp/zephyr \
-        --out-dir /tmp/ivshmem-latency
-    assert_eq '--tgoskits-src /tmp/tgoskits --zephyr-src-dir /tmp/zephyr --out-dir /tmp/ivshmem-latency' \
-        "$(cat "$work/ivshmem-latency-args")" \
-        'ivshmem-latency arguments are forwarded to the latency producer'
-)
-run_ok 'ivshmem-latency forwards arguments to the latency producer' \
-    test_ivshmem_latency_forwarding
 
 run_fail 'the removed img subcommand is rejected' \
     bash "$repo_root/scripts/platform/orangepi-5-plus.sh" img

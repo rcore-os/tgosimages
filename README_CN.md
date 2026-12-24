@@ -377,8 +377,7 @@ scripts/tests/rootfs/rootfs-builder-options.sh --integration
 | `IMAGES/<platform>/arceos` | 某硬件平台的 ArceOS 产物 |
 | `IMAGES/orangepi/starry/orangepi-5-plus` | 可放入客户机根文件系统 `/guest/starry/orangepi-5-plus` 的 StarryOS 内核 |
 | `IMAGES/orangepi-5-plus-starry` | 独立 StarryOS 发布包的暂存目录（镜像、manifest 和 SHA256） |
-| `IMAGES/orangepi/ivshmem` | Orange Pi 板端 BallPick 与 Linux/Zephyr IVSHMEM benchmark 的客户机包 |
-| `IMAGES/orangepi/ivshmem-latency` | Orange Pi 板端 IVSHMEM 客户机间延迟基准的板端文件系统运行物 |
+| `IMAGES/orangepi/ivshmem` | Orange Pi 板端客户机包：`benchmark/`、`ballpick/` 与 `latency/`（含 IVSHMEM 客户机间延迟基准的板端文件系统运行物） |
 | `IMAGES/qemu-aarch64/ivshmem-mix` | QEMU AArch64 mixed-guest IVSHMEM payload |
 | `IMAGES/rootfs/rootfs-aarch64-orangepi-jammy.img` | 包含三个 benchmark 的 Orange Pi Jammy 客户机 rootfs |
 | `IMAGES/rootfs/orangepi-5-plus.img` | 带同源嵌套客户机 rootfs 的可烧写 Ubuntu Jammy minimal 镜像 |
@@ -387,8 +386,8 @@ scripts/tests/rootfs/rootfs-builder-options.sh --integration
 `robot-dual` 包继续保持可用。请使用
 [scripts/apps/README.md](scripts/apps/README.md) 中的板端与 QEMU IVSHMEM builder；
 平台入口分别为 `./build.sh platform orangepi-5-plus ivshmem` 和
-`./build.sh platform qemu-aarch64 ivshmem-mix`。延迟基准的客户机输入使用
-`./build.sh platform orangepi-5-plus ivshmem-latency`。
+`./build.sh platform qemu-aarch64 ivshmem-mix`。延迟基准的客户机运行物属于同一个
+`ivshmem` 包的 `ivshmem/latency/` 子目录。
 发布构建应从干净的 `IMAGES/` 和输出目录开始。
 
 ### Orange Pi 5 Plus Linux 镜像
@@ -515,10 +514,8 @@ scripts/tools/pack.sh --per-file --in_dir IMAGE --out_dir release
 发布结果中由输入目录内容决定；`pack.sh` 不负责清理它们。
 
 因此，`orangepi.tar.xz` 原样反映当前 `IMAGES/orangepi`。当前板端构建在该目录下提供
-顶层 `ivshmem/{benchmark,ballpick}`、`ivshmem/manifest.toml` 和
-`ivshmem/SHA256SUMS`；原有的 `robot-dual` 包存在时也随当前输入保留。已构建延迟基准
-包时，`ivshmem-latency/{linux/ivshmem-linux-latency,zephyr/zephyr.bin,zephyr/zephyr.dtb}`
-及其 `manifest.toml`、`SHA256SUMS` 同样是当前输入。QEMU 归档
+顶层 `ivshmem/{benchmark,ballpick,latency}`、`ivshmem/manifest.toml` 和
+`ivshmem/SHA256SUMS`；原有的 `robot-dual` 包存在时也随当前输入保留。QEMU 归档
 同样原样包含当前输入，包括现行的 `arceos-ivshmem-*` 和 `ivshmem-mix` 产物。
 
 板端和 QEMU payload builder 都支持显式 `--tgoskits-src` 与 `--tgoskits-ref`，用于固定

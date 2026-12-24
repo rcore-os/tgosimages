@@ -31,7 +31,7 @@ build_workspace_run() (
     # Explicit mutable source overrides may otherwise reconnect isolated tasks
     # to the same checkout. Read-only SDK/toolchain paths remain shareable.
     for variable in ARCEOS_SRC_DIR FREERTOS_SRC_DIR FREERTOS_KERNEL_SRC_DIR \
-        ZEPHYR_SRC_DIR STARRY_SRC_DIR RTTHREAD_SRC_DIR BUSYBOX_SRC_DIR AXVISOR_TOOLS_SRC_DIR; do
+        ZEPHYR_SRC_DIR STARRY_SRC_DIR RTTHREAD_SRC_DIR BUSYBOX_SRC_DIR; do
         [[ -z ${!variable:-} ]] || build_assert_workspace_path "${!variable}" || exit
     done
     "$@"

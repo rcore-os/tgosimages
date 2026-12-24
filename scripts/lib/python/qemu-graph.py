@@ -155,7 +155,7 @@ def make_graph(arch, args, log_dir):
             raise ValueError(f'Workspace must not be a symlink: {workspace}')
         for key in ('ARCEOS_SRC_DIR', 'FREERTOS_SRC_DIR', 'FREERTOS_KERNEL_SRC_DIR',
                     'ZEPHYR_SRC_DIR', 'STARRY_SRC_DIR', 'RTTHREAD_SRC_DIR', 'BUSYBOX_SRC_DIR',
-                    'AXVISOR_TOOLS_SRC_DIR', 'ROOTFS_TEST_BUILD_ROOT'):
+                    'ROOTFS_TEST_BUILD_ROOT'):
             if os.environ.get(key) and workspace not in Path(os.environ[key]).resolve().parents:
                 raise ValueError(f'Mutable source path escapes workspace {name}: {key}={os.environ[key]}')
         env = dict(BUILD_WORKSPACE_NAME=name, BUILD_WORK_DIR=str(workspace),

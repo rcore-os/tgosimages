@@ -217,7 +217,8 @@ printf '{name}-%s\\n' "$scope" >"$output/{name}-$scope"
             work = Path(temporary)
             declaration = json.loads((ROOT / 'scripts/lib/platform-tasks.json').read_text())[
                 'orangepi-5-plus']
-            self.assertEqual(declaration['explicit'], ['ivshmem', 'ivshmem-latency'])
+            self.assertEqual(declaration['explicit'], ['ivshmem'])
+            self.assertNotIn('ivshmem-latency', declaration['explicit'])
             with mock.patch.dict(os.environ, {
                     'BUILD_WORKSPACE_ROOT': str(work / 'workspaces'),
                     'BUILD_CACHE_DIR': str(work / 'cache'),

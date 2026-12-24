@@ -53,6 +53,11 @@ BENCHMARK_PACKAGE_ARTIFACTS=(
     benchmark/zephyr/zephyr.bin
     benchmark/zephyr/zephyr.dtb
 )
+LATENCY_PACKAGE_ARTIFACTS=(
+    latency/linux/ivshmem-linux-latency
+    latency/zephyr/zephyr.bin
+    latency/zephyr/zephyr.dtb
+)
 PACKAGE_ARTIFACTS=()
 
 BENCHMARK_TGOSKITS_INPUTS=(
@@ -84,6 +89,33 @@ BENCHMARK_TGOSKITS_INPUTS=(
     benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark/board-orangepi-5-plus-ivshmem-benchmark.toml
 )
 
+LATENCY_TGOSKITS_INPUTS=(
+    Cargo.lock
+    rust-toolchain.toml
+    apps/common/ivshmem/include/ivshmem.h
+    apps/common/ivshmem/include/tgos_ivshmem_app.h
+    apps/linux/ivshmem/message-peer/Cargo.toml
+    apps/linux/ivshmem/message-peer/build.rs
+    apps/linux/ivshmem/message-peer/src/lib.rs
+    apps/linux/ivshmem/latency/main.c
+    apps/zephyr/ivshmem/CMakeLists.txt
+    apps/zephyr/ivshmem/zephyr/module.yml
+    apps/zephyr/ivshmem/samples/common/boards/orangepi_5_plus_rk3588_axvisor.dtsi
+    apps/zephyr/ivshmem/samples/latency/CMakeLists.txt
+)
+
+# Every file under these trees is recorded in manifest.toml, so the latency
+# sample and its benchmark case can add sources without updating this script.
+LATENCY_CASE_SOURCE_TREE="benchmarks/axvisor/board-orangepi-5-plus/ivshmem-latency"
+LATENCY_TGOSKITS_SOURCE_TREES=(
+    apps/linux/ivshmem/latency
+    apps/zephyr/ivshmem/samples/latency
+    "${LATENCY_CASE_SOURCE_TREE}"
+)
+LATENCY_ZEPHYR_SAMPLE="apps/zephyr/ivshmem/samples/latency"
+LATENCY_ZEPHYR_BUILD_SUBDIR="objects/zephyr/ivshmem-rk3588-latency"
+SOURCE_INPUTS=()
+
 TGOSKITS_COMMIT=""
 TGOSIMAGES_COMMIT=""
 TGOSKITS_SOURCE_MODE=""
@@ -99,8 +131,12 @@ BALLPICK_LINUX_INITRAMFS=""
 BALLPICK_STARRY_INITRAMFS=""
 ZEPHYR_BALLPICK_DTB=""
 ZEPHYR_BENCHMARK_DTB=""
+ZEPHYR_LATENCY_DTB=""
 LINUX_IVSHMEM_LIB=""
 LINUX_MODULE=""
+LINUX_LATENCY_BIN=""
+ZEPHYR_SRC=""
+ZEPHYR_COMMIT=""
 
 usage() {
     cat <<'EOF'
@@ -116,7 +152,7 @@ Usage:
 Required:
   --linux-kdir <dir>              Matching arm64 Linux KDIR
   --busybox <path>                Matching AArch64 BusyBox; required for the
-                                  default BallPick package, optional with
+                                  default package, optional with
                                   --benchmark-only
 
 Options:
@@ -127,8 +163,8 @@ Options:
                                   reset, checkout, or patch; dirty is allowed
   --tgoskits-repo-url <url|path>  Default: rcore-os/tgoskits
   --benchmark-only                Build only the Linux initiator + Zephyr echo
-                                  pair, without StarryOS, BallPick, BusyBox,
-                                  clang, or rust-lld
+                                  pair, without StarryOS, BallPick, latency,
+                                  BusyBox, clang, or rust-lld
   --linux-cross-compile <prefix>  Default: CROSS_COMPILE or aarch64-linux-gnu-
   --musl-cc <path|name>           Default: aarch64-linux-musl-gcc
   --musl-ar <path|name>           Default: aarch64-linux-musl-ar
@@ -153,11 +189,17 @@ Example:
     --musl-cc /path/to/aarch64-linux-musl-gcc \
     --musl-ar /path/to/aarch64-linux-musl-ar
 
-The default package places ballpick/ and benchmark/ directly under
-IMAGES/orangepi/ivshmem. It contains eleven guest files: six BallPick files and
-five flat Linux/Zephyr benchmark files. --benchmark-only contains only those
-five benchmark files and does not require BusyBox. Both include manifest.toml
-and SHA256SUMS.
+The default package places ballpick/, benchmark/ and latency/ directly under
+IMAGES/orangepi/ivshmem. It contains fourteen guest files: six BallPick files,
+five flat Linux/Zephyr benchmark files and three IVSHMEM guest-to-guest latency
+runtime files (latency/linux/ivshmem-linux-latency plus the latency sample
+zephyr.bin and runtime zephyr.dtb). --benchmark-only contains only those five
+benchmark files and does not require BusyBox, clang, rust-lld or the latency
+inputs. Both include manifest.toml and SHA256SUMS.
+
+Zephyr caches follow scripts/os/zephyr.sh: set ZEPHYR_SRC_DIR, ZEPHYR_SDK_DIR,
+ZEPHYR_PYENV, ZEPHYR_PYTHON or ZEPHYR_CROSS_COMPILE in the environment to
+reuse prepared trees for the BallPick, benchmark and latency samples.
 EOF
 }
 
@@ -203,6 +245,7 @@ case "${PACKAGE_MODE}" in
         PACKAGE_ARTIFACTS=(
             "${BALLPICK_PACKAGE_ARTIFACTS[@]}"
             "${BENCHMARK_PACKAGE_ARTIFACTS[@]}"
+            "${LATENCY_PACKAGE_ARTIFACTS[@]}"
         )
         ;;
     benchmark)
@@ -355,6 +398,10 @@ resolve_tgoskits() {
     fi
     TGOSKITS_COMMIT=$(git -C "${TGOSKITS_SRC_DIR}" rev-parse HEAD)
     FUNCTIONAL_DIR="${TGOSKITS_SRC_DIR}/apps/axvisor/normal/board-ballpick-robot/ivshmem/functional"
+    if [[ ! -d "${FUNCTIONAL_DIR}" &&
+        -d "${TGOSKITS_SRC_DIR}/test-suit/axvisor/board/orangepi-5-plus/ivshmem-functional" ]]; then
+        FUNCTIONAL_DIR="${TGOSKITS_SRC_DIR}/test-suit/axvisor/board/orangepi-5-plus/ivshmem-functional"
+    fi
     BENCHMARK_DIR="${TGOSKITS_SRC_DIR}/benchmarks/axvisor/board-orangepi-5-plus/ivshmem-benchmark"
     POSIX_CLIENT_DIR="${FUNCTIONAL_DIR}/client"
     ZEPHYR_BENCHMARK_DIR="${TGOSKITS_SRC_DIR}/apps/zephyr/ivshmem/samples/benchmark"
@@ -404,12 +451,33 @@ validate_tgoskits() {
             [[ -s "${required}" ]] ||
                 die "Required TGOSkits input missing: ${required}"
         done
+        for input in "${LATENCY_TGOSKITS_INPUTS[@]}"; do
+            [[ -s "${TGOSKITS_SRC_DIR}/${input}" ]] ||
+                die "Required latency source input missing: ${TGOSKITS_SRC_DIR}/${input}"
+        done
+        if [[ ! -d "${TGOSKITS_SRC_DIR}/${LATENCY_CASE_SOURCE_TREE}" ]]; then
+            warn "Latency benchmark case directory not found: ${TGOSKITS_SRC_DIR}/${LATENCY_CASE_SOURCE_TREE}"
+        fi
     fi
 
     for input in "${BENCHMARK_TGOSKITS_INPUTS[@]}"; do
         [[ -s "${TGOSKITS_SRC_DIR}/${input}" ]] ||
             die "Required benchmark source input missing: ${TGOSKITS_SRC_DIR}/${input}"
     done
+}
+
+collect_source_inputs() {
+    local tree
+    local -a inputs=("${BENCHMARK_TGOSKITS_INPUTS[@]}")
+
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        inputs+=("${LATENCY_TGOSKITS_INPUTS[@]}")
+        for tree in "${LATENCY_TGOSKITS_SOURCE_TREES[@]}"; do
+            [[ -d "${TGOSKITS_SRC_DIR}/${tree}" ]] || continue
+            mapfile -t -O "${#inputs[@]}" inputs < <(cd "${TGOSKITS_SRC_DIR}" && find "${tree}" -type f)
+        done
+    fi
+    mapfile -t SOURCE_INPUTS < <(printf '%s\n' "${inputs[@]}" | LC_ALL=C sort -u)
 }
 
 prepare_work() {
@@ -468,6 +536,52 @@ build_linux_benchmark() {
         "${LINUX_IVSHMEM_LIB}" \
         -static -no-pie -Wl,--gc-sections \
         -o "${WORK_DIR}/bin/ivshmem-linux-bench"
+}
+
+validate_linux_program() {
+    local binary="$1" header layout
+
+    [[ -s "${binary}" ]] || die "Linux latency program was not built: ${binary}"
+    header=$("${READELF}" -h "${binary}")
+    grep -q 'Machine:.*AArch64' <<<"${header}" ||
+        die "Linux latency program is not an AArch64 ELF: ${binary}"
+    grep -q 'Type:.*EXEC' <<<"${header}" ||
+        die "Linux latency program is not a non-PIE executable: ${binary}"
+    layout=$("${READELF}" -lW "${binary}")
+    if grep -q 'INTERP' <<<"${layout}"; then
+        die "Linux latency program is not statically linked: ${binary}"
+    fi
+}
+
+build_linux_latency() {
+    musl_compile \
+        -D_POSIX_C_SOURCE=200809L \
+        -I"${TGOSKITS_SRC_DIR}/apps/common/ivshmem/include" \
+        -I"${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/lib" \
+        "${TGOSKITS_SRC_DIR}/apps/linux/ivshmem/latency/main.c" \
+        "${LINUX_IVSHMEM_LIB}" \
+        -static -no-pie -Wl,--gc-sections \
+        -o "${WORK_DIR}/bin/ivshmem-linux-latency"
+    LINUX_LATENCY_BIN="${WORK_DIR}/bin/ivshmem-linux-latency"
+    validate_linux_program "${LINUX_LATENCY_BIN}"
+}
+
+build_zephyr_latency() {
+    "${TGOSIMAGES_ROOT}/scripts/os/zephyr.sh" orangepi-5-plus \
+        --app "${TGOSKITS_SRC_DIR}/${LATENCY_ZEPHYR_SAMPLE}" \
+        --extra-module "${ZEPHYR_MODULE_DIR}" \
+        --images-dir "${WORK_DIR}/zephyr/latency" --image-name zephyr \
+        --build-subdir "${LATENCY_ZEPHYR_BUILD_SUBDIR}"
+    [[ -s "${WORK_DIR}/zephyr/latency/zephyr" ]] ||
+        die "Zephyr latency BIN was not built: ${WORK_DIR}/zephyr/latency/zephyr"
+    [[ -s "${WORK_DIR}/zephyr/latency/zephyr.dtb" ]] ||
+        die "Zephyr latency DTB was not built: ${WORK_DIR}/zephyr/latency/zephyr.dtb"
+}
+
+resolve_zephyr_commit() {
+    ZEPHYR_SRC="${ZEPHYR_SRC_DIR:-${BUILD_DIR}/zephyr}"
+    ZEPHYR_COMMIT=$(git -C "${ZEPHYR_SRC}" rev-parse HEAD 2>/dev/null) ||
+        die "Cannot read the Zephyr source commit from ${ZEPHYR_SRC}"
 }
 
 compile_init() {
@@ -685,6 +799,11 @@ validate_outputs() {
         die "Benchmark DTB lacks the board console UART"
     validate_benchmark_contract
     if [[ "${PACKAGE_MODE}" == all ]]; then
+        validate_linux_program "${LINUX_LATENCY_BIN}"
+        validate_zephyr latency "${WORK_DIR}/zephyr/latency" >/dev/null
+        ZEPHYR_LATENCY_DTB="${WORK_DIR}/zephyr/latency/zephyr-runtime.dtb"
+        clean_dtb latency "${WORK_DIR}/zephyr/latency/zephyr.dtb" \
+            "${ZEPHYR_LATENCY_DTB}"
         validate_zephyr ballpick "${WORK_DIR}/zephyr/ballpick" >/dev/null
         ZEPHYR_BALLPICK_DTB="${WORK_DIR}/zephyr/ballpick/zephyr-runtime.dtb"
         clean_dtb ballpick "${WORK_DIR}/zephyr/ballpick/zephyr.dtb" \
@@ -748,6 +867,7 @@ manifest_artifacts_are_expected() {
     shift
 
     [[ $(grep -c '^\[\[artifacts\]\]$' <<<"${manifest}") -eq $# ]] || return 1
+    [[ $(grep -c '^bytes = [0-9][0-9]*$' <<<"${manifest}") -eq $# ]] || return 1
     for artifact in "$@"; do
         grep -Fqx "path = \"${artifact}\"" <<<"${manifest}" || return 1
     done
@@ -783,9 +903,34 @@ manifest_text_is_expected() {
         grep -Eq '^linux_module_sha256 = "[0-9a-f]{64}"$' <<<"${manifest}" &&
         grep -Eq '^tgoskits_source_mode = "(local|managed)"$' <<<"${manifest}" &&
         grep -Eq '^tgoskits_worktree = "(clean|dirty)"$' <<<"${manifest}" &&
+        grep -Eq '^zephyr_ref = ".+"$' <<<"${manifest}" &&
+        grep -Eq '^zephyr_commit = "[0-9a-f]{40}"$' <<<"${manifest}" &&
+        manifest_latency_is_expected "${manifest}" &&
         manifest_common_is_expected "${manifest}" &&
         manifest_artifacts_are_expected "${manifest}" "${PACKAGE_ARTIFACTS[@]}" &&
-        manifest_sources_are_expected "${manifest}" "${BENCHMARK_TGOSKITS_INPUTS[@]}"
+        manifest_sources_are_expected "${manifest}" "${SOURCE_INPUTS[@]}"
+}
+
+manifest_latency_is_expected() {
+    local manifest="$1"
+
+    if [[ "${PACKAGE_MODE}" != all ]]; then
+        ! grep -q '^latency' <<<"${manifest}"
+        return
+    fi
+    grep -qx 'latency_kind = "ivshmem-guest-to-guest-latency"' <<<"${manifest}" &&
+        grep -qx 'latency_linux_program_format = "static-non-pie-aarch64"' <<<"${manifest}" &&
+        grep -qx 'latency_linux_program = "/guest/ivshmem/latency/linux/ivshmem-linux-latency"' \
+            <<<"${manifest}" &&
+        grep -qx 'latency_linux_kernel = "/guest/ivshmem/benchmark/linux/Image"' \
+            <<<"${manifest}" &&
+        grep -qx 'latency_linux_module = "/guest/ivshmem/benchmark/linux/ivshmem.ko"' \
+            <<<"${manifest}" &&
+        grep -qx 'latency_zephyr_kernel = "/guest/ivshmem/latency/zephyr/zephyr.bin"' \
+            <<<"${manifest}" &&
+        grep -qx 'latency_zephyr_dtb = "/guest/ivshmem/latency/zephyr/zephyr.dtb"' \
+            <<<"${manifest}" &&
+        grep -qx 'latency_zephyr_dtb_runtime_cleanup = true' <<<"${manifest}"
 }
 
 output_is_previous_package() {
@@ -930,6 +1075,12 @@ stage_package() {
     copy_artifact "${LINUX_MODULE}" benchmark/linux/ivshmem.ko
     copy_artifact "${WORK_DIR}/zephyr/benchmark/zephyr" benchmark/zephyr/zephyr.bin
     copy_artifact "${ZEPHYR_BENCHMARK_DTB}" benchmark/zephyr/zephyr.dtb
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        install -D -m 0755 "${LINUX_LATENCY_BIN}" \
+            "${STAGE_DIR}/latency/linux/ivshmem-linux-latency"
+        copy_artifact "${WORK_DIR}/zephyr/latency/zephyr" latency/zephyr/zephyr.bin
+        copy_artifact "${ZEPHYR_LATENCY_DTB}" latency/zephyr/zephyr.dtb
+    fi
 
     module_sha=$(sha256sum "${LINUX_MODULE}" | awk '{print $1}')
     manifest="${STAGE_DIR}/manifest.toml"
@@ -946,6 +1097,22 @@ benchmark_linux_program = "/guest/ivshmem/benchmark/linux/ivshmem-linux-bench"
 benchmark_linux_module = "/guest/ivshmem/benchmark/linux/ivshmem.ko"
 benchmark_zephyr_kernel = "/guest/ivshmem/benchmark/zephyr/zephyr.bin"
 benchmark_zephyr_dtb = "/guest/ivshmem/benchmark/zephyr/zephyr.dtb"
+EOF
+    if [[ "${PACKAGE_MODE}" == all ]]; then
+        cat >>"${manifest}" <<EOF
+latency_kind = "ivshmem-guest-to-guest-latency"
+latency_linux_program_format = "static-non-pie-aarch64"
+latency_linux_program = "/guest/ivshmem/latency/linux/ivshmem-linux-latency"
+# The latency case reuses the Linux kernel and module installed by the
+# roundtrip benchmark artifacts of this same package.
+latency_linux_kernel = "/guest/ivshmem/benchmark/linux/Image"
+latency_linux_module = "/guest/ivshmem/benchmark/linux/ivshmem.ko"
+latency_zephyr_kernel = "/guest/ivshmem/latency/zephyr/zephyr.bin"
+latency_zephyr_dtb = "/guest/ivshmem/latency/zephyr/zephyr.dtb"
+latency_zephyr_dtb_runtime_cleanup = true
+EOF
+    fi
+    cat >>"${manifest}" <<EOF
 linux_release = "${LINUX_RELEASE}"
 linux_module_sha256 = "${module_sha}"
 tgosimages_commit = "${TGOSIMAGES_COMMIT}"
@@ -953,10 +1120,12 @@ tgoskits_source_mode = "${TGOSKITS_SOURCE_MODE}"
 tgoskits_worktree = "${TGOSKITS_WORKTREE}"
 tgoskits_ref = "${TGOSKITS_REF}"
 tgoskits_commit = "${TGOSKITS_COMMIT}"
+zephyr_ref = "${ZEPHYR_REF:-pinned-by-zephyr.sh}"
+zephyr_commit = "${ZEPHYR_COMMIT}"
 zephyr_image_base = "0x40000000"
 checksums = "SHA256SUMS"
 EOF
-    for input in "${BENCHMARK_TGOSKITS_INPUTS[@]}"; do
+    for input in "${SOURCE_INPUTS[@]}"; do
         cat >>"${manifest}" <<EOF
 
 [[tgoskits_sources]]
@@ -969,6 +1138,7 @@ EOF
 
 [[artifacts]]
 path = "${artifact}"
+bytes = $(stat -c %s "${STAGE_DIR}/${artifact}")
 sha256 = "$(sha256sum "${STAGE_DIR}/${artifact}" | awk '{print $1}')"
 EOF
     done
@@ -1036,13 +1206,14 @@ trap 'exit 1' HUP INT TERM
 
 for command in awk basename cargo cp dd dirname fdtget fdtput find git grep \
     install ln make mkdir mktemp mv od readelf realpath rm sed sha256sum \
-    tar tr; do
+    stat tar tr; do
     command -v "${command}" >/dev/null 2>&1 || die "Required command not found: ${command}"
 done
 
 resolve_inputs
 resolve_tgoskits
 validate_tgoskits
+collect_source_inputs
 set_packaging_paths
 TGOSIMAGES_COMMIT=$(git -C "${TGOSIMAGES_ROOT}" rev-parse HEAD)
 prepare_work
@@ -1061,6 +1232,8 @@ if [[ "${PACKAGE_MODE}" == all ]]; then
     build_ballpick_inits
     build_zephyr_ballpick
     build_starry
+    build_linux_latency
+    build_zephyr_latency
 fi
 build_zephyr_benchmark
 build_linux_benchmark
@@ -1068,6 +1241,7 @@ build_module
 if [[ "${PACKAGE_MODE}" == all ]]; then
     build_ballpick_initramfs
 fi
+resolve_zephyr_commit
 validate_outputs
 stage_package
 publish_package

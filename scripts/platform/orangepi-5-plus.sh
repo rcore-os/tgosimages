@@ -374,7 +374,6 @@ usage() {
     printf '  zephyr                            Build only the Zephyr guest image\n'
     printf '  freertos                          Build only the FreeRTOS guest image\n'
     printf '  ivshmem <options>                 Build the canonical IVSHMEM guest artifact package\n'
-    printf '  ivshmem-latency <options>         Build the IVSHMEM guest-to-guest latency package\n'
     printf '  help, -h, --help                  Display this help information\n'
     printf '  clean                             Clean build output artifacts\n'
     printf '\n'
@@ -387,7 +386,6 @@ usage() {
     printf '  scripts/orangepi.sh linux         # Build Linux kernel and DTB\n'
     printf '  scripts/orangepi.sh rootfs        # Build benchmark guest rootfs\n'
     printf '  scripts/orangepi.sh ivshmem --help # Show the IVSHMEM package builder options\n'
-    printf '  scripts/orangepi.sh ivshmem-latency --help # Show the IVSHMEM latency builder options\n'
 }
 
 build_uboot() {
@@ -563,13 +561,6 @@ ivshmem() {
     bash "${SCRIPT_DIR}/../apps/ivshmem-board-artifacts.sh" "$@"
 }
 
-# Bash keeps hyphenated function names, and platform-node.sh dispatches the
-# scheduled step by calling its action name directly.
-ivshmem-latency() {
-    info "Building Orange Pi IVSHMEM guest-to-guest latency artifacts"
-    bash "${SCRIPT_DIR}/../apps/ivshmem-latency-artifacts.sh" "$@"
-}
-
 all() {
     local status=0
 
@@ -653,9 +644,6 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
             ;;
         ivshmem)
             ivshmem "$@"
-            ;;
-        ivshmem-latency)
-            ivshmem-latency "$@"
             ;;
         all)
             all "$@"
